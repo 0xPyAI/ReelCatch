@@ -95,13 +95,13 @@ function transferGate() {
   };
 }
 
-async function inspectDetails(item, sessionOrigin) {
+async function inspectDetails(item, sessionOrigin, tracksOnly) {
   const signal = AbortSignal.timeout(18000);
   const fetchMedia = mediaRequest(sessionOrigin);
   const stream = item.kind === "file" ? null : await backend(item.kind);
   const {listCaptions} = await import("./captions.js");
   const [qualities, audio, captions] = await Promise.allSettled([
-    stream ? stream.inspect(item.url, signal, fetchMedia) : [],
+    stream && !tracksOnly ? stream.inspect(item.url, signal, fetchMedia) : [],
     stream ? stream.tracks(item.url, signal, fetchMedia) : directAudioTracks(item.url, signal, fetchMedia),
     listCaptions(item, signal, fetchMedia)
   ]);
@@ -192,7 +192,7 @@ async function save(message, task) {
 
 async function handle(message) {
   if (message.action === "active") return [...tasks.keys()];
-  if (message.action === "details") return inspectDetails(message.item, message.sessionOrigin);
+  if (message.action === "details") return inspectDetails(message.item, message.sessionOrigin, message.tracksOnly);
   if (message.action === "inspect") {
     const {inspect} = await backend(message.kind);
     return inspect(message.url, AbortSignal.timeout(30000));

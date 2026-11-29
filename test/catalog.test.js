@@ -1,9 +1,9 @@
 import assert from "node:assert/strict";
 import {test} from "node:test";
 import {normalizeSettings} from "../extension/preferences.js";
-import {downloadSource, mediaCatalog, previewSources, renditionChoices} from "../extension/catalog.js";
+import {availableQualities, downloadSource, mediaCatalog, previewSources, renditionChoices} from "../extension/catalog.js";
 import {classifyMedia, fromResponse} from "../extension/discovery.js";
-import {downloadQuality} from "../extension/quality.js";
+import {createQualityPicker, downloadQuality} from "../extension/quality.js";
 
 const base = "https://video.twimg.com/amplify_video/1234567/pl/";
 const master = {id:"master", kind:"hls", url:base+"playlist.m3u8?tag=29&variant_version=1"};
@@ -101,6 +101,73 @@ test("download labels follow the chosen rendition and only use preview dimension
   assert.equal(downloadQuality({kind:"file", height:1080}, prefs), "1080p");
 });
 
+test("the quality picker merges detected files with every master variant and preserves an explicit choice across rescans", async t => {
+  const file = {id:"file", url:high.url.replace("/pl/", "/vid/").replace("large.m3u8", "large.mp4")};
+  const content = ["#EXTM3U",
+    "#EXT-X-STREAM-INF:BANDWIDTH=900000,RESOLUTION=996x1170", high.url + "?tag=9",
+    "#EXT-X-STREAM-INF:BANDWIDTH=700000,RESOLUTION=996x1170", high.url.replace("large", "lighter"),
+    "#EXT-X-STREAM-INF:BANDWIDTH=170000,RESOLUTION=480x562", low.url, ""].join("\n");
+  const fetcher = t.mock.method(globalThis, "fetch", async url => {
+    const response = new Response(content);
+    Object.defineProperty(response, "url", {value:url});
+    return response;
+  });
+  const prefs = {format:"source",qualityHeight:360}, observed = mediaCatalog([high, low, file]).items[0];
+  let state, resolveVariants;
+  const loaded = new Promise(resolve => { resolveVariants = resolve; });
+  const picker = createQualityPicker(next => {
+    state = next;
+    if (next.entries.some(q => q.id.startsWith("v-"))) resolveVariants();
+  });
+  picker.update(observed, prefs);
+  const observedHigh = renditionChoices(observed).find(q => q.id.endsWith("large.m3u8"));
+  picker.choose(observedHigh.id);
+  assert.deepEqual(picker.downloadOptions(), {choice:observedHigh.id,qualityLabel:"1170p"});
+  const card = mediaCatalog([master, high, low, file]).items[0];
+  picker.update(card, prefs);
+  picker.setVisible(true);
+  await loaded;
+  assert.equal(fetcher.mock.callCount(), 1);
+  assert.deepEqual(state.entries.filter(q => q.height).map(q => [q.height,q.bitrate]), [[1170,900000],[1170,700000],[1170,undefined],[562,170000]]);
+  assert.deepEqual(picker.downloadOptions(), {choice:"v-0-1170-900000",qualityLabel:"1170p"});
+  assert.equal(state.entries[0].label, "Automatic · 562p");
+  picker.choose("v-1-1170-700000");
+  picker.update({...card, title:"Updated page title"}, {...prefs,qualityHeight:480});
+  assert.equal(fetcher.mock.callCount(), 1);
+  assert.deepEqual(picker.downloadOptions(), {choice:"v-1-1170-700000",qualityLabel:"1170p"});
+  assert.equal(downloadSource(card, {...picker.downloadOptions(),qualityHeight:360}).item.url, master.url);
+  picker.choose("auto");
+  assert.deepEqual(picker.downloadOptions(), {});
+  const mp4 = state.entries.find(q => q.label.includes("MP4"));
+  picker.choose(mp4.id);
+  assert.equal(downloadSource(card, picker.downloadOptions()).item.url, file.url);
+  picker.update(mediaCatalog([master, high, low]).items[0], prefs);
+  assert.equal(state.entries.find(q => q.id === mp4.id).disabled, true);
+  assert.throws(() => picker.downloadOptions(), /unavailable/);
+  picker.choose("auto");
+  assert.deepEqual(picker.downloadOptions(), {});
+  assert.ok(availableQualities(observed,[{id:"source",live:true}]).every(q => q.live));
+});
+
+test("fixed files expose only their original quality and an unreadable master keeps its detected renditions selectable", async t => {
+  const prefs = {format:"source",qualityHeight:360};
+  let state, onError;
+  const failed = new Promise(resolve => { onError = resolve; });
+  const picker = createQualityPicker(next => { state = next; if (next.error) onError(); });
+  const fetcher = t.mock.method(globalThis, "fetch", async () => { throw new Error("Playlist unavailable"); });
+  picker.update({url:"https://example.test/movie.mp4",kind:"file",height:720}, prefs);
+  picker.setVisible(true);
+  assert.deepEqual(state.entries, [{id:"auto",label:"720p · Original"}]);
+  assert.equal(fetcher.mock.callCount(), 0);
+  const card = mediaCatalog([master, low]).items[0];
+  picker.update(card, prefs);
+  await failed;
+  const detected = state.entries.find(q => q.height === 562);
+  picker.choose(detected.id);
+  assert.equal(downloadSource(card, picker.downloadOptions()).item.url, low.url);
+  assert.deepEqual(picker.downloadOptions(), {choice:detected.id,qualityLabel:"562p"});
+});
+
 function storage() {
   const data = {};
   return {
@@ -176,6 +243,13 @@ test("detected sources, selection and pasted batches keep all entries and associ
   assert.equal(batch.length, 1);
   const key = "recipe:" + batch[0];
   assert.equal((await session.get(key))[key].item.url, master.url);
+  const batchChoices = [{id:cards[0].id,choice:"v-0-1170-900000",qualityLabel:"1170p"}, {id:stream.id,choice:"v-2-360-200000",qualityLabel:"360p"}];
+  const queued = await send({type:"BATCH", ids:[cards[0].id,stream.id], qualities:batchChoices});
+  for (const [i,id] of queued.entries()) {
+    const saved = (await session.get("recipe:" + id))["recipe:" + id];
+    assert.equal(saved.options.choice, batchChoices[i].choice);
+    assert.equal(saved.options.qualityLabel, batchChoices[i].qualityLabel);
+  }
 
   const [one] = await send({type:"MANUAL", urls:xVariant + "," + xMaster});
   const recipe = "recipe:" + one;

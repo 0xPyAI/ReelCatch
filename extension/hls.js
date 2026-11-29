@@ -196,15 +196,20 @@ function choices(playlist) {
     const path = playlist.lines[index + 1];
     if (!path || path.startsWith("#")) throw new Error("An HLS quality is missing its playlist URL.");
     const fields = attributes(line);
-    const height = Number(fields.get("RESOLUTION")?.split("x")[1]) || 0;
+    const [width = 0, height = 0] = (fields.get("RESOLUTION") || "").toLowerCase().split("x").map(Number);
     const bitrate = Number(fields.get("AVERAGE-BANDWIDTH") ?? fields.get("BANDWIDTH")) || 0;
     const labels = [];
-    if (height) labels.push(`${height}p`);
+    if (height > 0) labels.push(`${height}p`);
+    if (width > 0 && height > 0) labels.push(`${width} × ${height}`);
+    const fps = Number(fields.get("FRAME-RATE"));
+    if (fps > 0) labels.push(fps + " fps");
+    const codec = fields.get("CODECS")?.split(/[.,]/)[0];
+    if (codec) labels.push(codec);
     if (bitrate >= 1e6) labels.push(`${Number((bitrate / 1e6).toFixed(2))} Mbps`);
     else if (bitrate > 0) labels.push(`${Math.round(bitrate / 1000)} kbps`);
     variants.push({
-      id: `v-${variants.length}-${height}-${bitrate}`, label: labels.join(" · ") || `Quality ${variants.length + 1}`,
-      height, bitrate, fields, line, url: httpUrl(path, playlist.url),
+      id: `v-${variants.length}-${height || 0}-${bitrate}`, label: labels.join(" · ") || `Quality ${variants.length + 1}`,
+      width, height:height || 0, bitrate, fields, line, url: httpUrl(path, playlist.url),
     });
   }
   if (variants.length) return variants.sort((a, b) => b.height - a.height || b.bitrate - a.bitrate);
@@ -214,8 +219,10 @@ function choices(playlist) {
 
 export async function inspectHls(url, signal, fetchMedia) {
   const playlist = await readPlaylist(url, signal, {fetchMedia});
-  return choices(playlist).map(({ id, label, line, height, bitrate, fields }) => {
+  return choices(playlist).map(({ id, label, line, url, width, height, bitrate, fields }) => {
     const quality = {id, label};
+    if (line) quality.url = url;
+    if (width > 0) quality.width = width;
     if (height > 0) quality.height = height;
     if (bitrate > 0) quality.bitrate = bitrate;
     const codecs = fields?.get("CODECS")?.split(",");

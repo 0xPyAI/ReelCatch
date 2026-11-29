@@ -106,7 +106,7 @@ async function readManifest(url, signal, fetchMedia) {
       const repId = rep.getAttribute('id') ?? repIndex;
       tracks.push({
         id: JSON.stringify([kind, setId, repId]), nodes, kind, main,
-        setIndex, height: Number(attr(nodes, 'height')), bandwidth: Number(rep.getAttribute('bandwidth')),
+        setIndex, width: Number(attr(nodes, 'width')), height: Number(attr(nodes, 'height')), bandwidth: Number(rep.getAttribute('bandwidth')),
         codecs: attr(nodes, 'codecs', ''), language: attr(nodes, 'lang', 'und'),
         label: nearestChildren(nodes, 'Label')[0]?.textContent.trim() || '',
       });
@@ -139,11 +139,12 @@ function integer(value, label, min = 0) {
 
 export async function inspectDash(url, signal, fetchMedia) {
   const { choices } = await readManifest(url, signal, fetchMedia);
-  return choices.map(({ id, kind, height, bandwidth, codecs }) => {
+  return choices.map(({ id, kind, width, height, bandwidth, codecs }) => {
     const quality = kind === 'audio' ? 'Audio' : height > 0 ? height + 'p' : 'Video';
+    const size = width && height ? width + ' × ' + height : '';
     const codec = codecs.split(/[.,]/)[0];
     const bitrate = bandwidth > 0 ? Math.round(bandwidth / 1000) + ' kb/s' : '';
-    return { id, label: [quality, codec, bitrate].filter(Boolean).join(' · '), height, bitrate: bandwidth, audio: kind === 'audio' };
+    return { id, label: [quality, size, codec, bitrate].filter(Boolean).join(' · '), width, height, bitrate: bandwidth, audio: kind === 'audio' };
   });
 }
 

@@ -80,8 +80,22 @@ export function renditionChoices(card) {
   return (card.renditions || []).map(r => {
     const size = r.width && r.height ? r.width + " × " + r.height : "Source quality";
     const description = r.audio ? ["Audio", r.bitrate ? Math.round(r.bitrate / 1000) + " kbps" : ""] : [size, r.codec, r.kind === "file" ? "MP4" : ""];
-    return {id:observed + r.id, label:description.filter(Boolean).join(" · ")};
+    return {id:observed + r.id, label:description.filter(Boolean).join(" · "), width:r.width, height:r.height, bitrate:r.bitrate, audio:r.audio};
   });
+}
+
+export function availableQualities(card, inspected = []) {
+  if (!card.renditions || (!card.renditions.length && inspected.some(q => q.id === "source"))) return inspected;
+  const detected = new Map(renditionChoices(card).map(q => [q.id, q]));
+  const variants = inspected.filter(q => q.id !== "source").map(q => {
+    const path = q.url && xMediaSource(q.url)?.path;
+    if (!path) return q;
+    const observedId = observed + path;
+    detected.delete(observedId);
+    return {...q, observedId};
+  });
+  const live = inspected.some(q => q.id === "source" && q.live);
+  return [...variants, ...Array.from(detected.values(), q => live ? {...q, live:true} : q)].sort(sourceOrder);
 }
 
 export function downloadSource(card, options) {
@@ -91,7 +105,7 @@ export function downloadSource(card, options) {
   if (options.choice.startsWith(observed)) {
     rendition = renditions.find(r => observed + r.id === options.choice);
     if (!rendition) throw new Error("This quality has changed. Reopen download options to choose it again.");
-  } else if (!hasMaster && options.qualityHeight) {
+  } else if (options.choice === "auto" && !hasMaster && options.qualityHeight) {
     const video = renditions.filter(r => r.height);
     rendition = video.find(r => r.height <= options.qualityHeight) || video.at(-1);
   }

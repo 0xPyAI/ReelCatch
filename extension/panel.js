@@ -2,7 +2,7 @@ import { hostOf, normalizeSettings, readSettings, siteSettings } from "./prefere
 import { setupDialogs } from "./panel-options.js";
 import { createPreviews } from "./previews.js";
 import { mediaCatalog } from "./catalog.js";
-import { createQualityLabel } from "./quality.js";
+import { createQualityPicker, renderQualitySelect } from "./quality.js";
 
 const $ = id => document.getElementById(id);
 const isSide = new URLSearchParams(location.search).get("view") === "side";
@@ -99,30 +99,39 @@ function mediaCard(item) {
     };
     const name = el("h2"), format = el("span", "source-format"), facts = el("span", "source-facts"), meta = el("div", "source-meta");
     meta.append(format, facts);
-    const download = button("", "primary quick-save", async () => { await send("SAVE", {itemId: item.id}); show("jobs"); });
-    const more = button("", "more-source", () => {
-      previews.stop();
-      return dialogs.open(row.item, row.prefs, tab?.title);
+    const download = button("", "primary quick-save", async () => {
+      await send("SAVE", {itemId:item.id, options:quality.downloadOptions()});
+      show("jobs");
     });
-    more.append(qualityText);
+    const picker = el("span", "quality-picker"), select = el("select");
+    picker.append(qualityText, select);
+    const more = button("···", "more-source", () => {
+      previews.stop();
+      return dialogs.open(row.item, row.prefs, tab?.title, quality);
+    });
     download.setAttribute("aria-describedby", qualityText.id);
     more.setAttribute("aria-haspopup","dialog");
-    more.title = "Quality and download options";
-    const quality = createQualityLabel(value => {
-      qualityText.textContent = value;
-      more.setAttribute("aria-label", value + " — Quality and download options for " + name.textContent);
+    more.title = "More download options";
+    const quality = createQualityPicker(state => {
+      qualityText.textContent = state.label;
+      renderQualitySelect(select, state);
+      select.title = state.entries.find(q => q.id === state.value)?.label || state.label;
     });
+    select.onchange = () => quality.choose(select.value);
+    select.onfocus = select.onpointerdown = () => quality.retry();
     const preview = previews.create(item, title, quality);
     image.append(preview.button, checkbox);
-    const actions = el("div", "source-actions"); actions.append(download, more);
+    const actions = el("div", "source-actions"); actions.append(download, picker, more);
     body.append(name, meta, actions); article.append(image, body);
-    row = {article, preview, quality, name, format, facts, checkbox, download};
+    row = {article, preview, quality, name, format, facts, checkbox, download, select, more};
     mediaRows.set(item.id, row);
   }
   row.item = item;
   row.prefs = siteSettings(settings, hostOf(tab?.url) || url.hostname);
   const format = item.kind === "file" ? item.ext : item.kind;
   row.name.textContent = title; row.name.title = title;
+  row.select.setAttribute("aria-label", "Video quality for " + title);
+  row.more.setAttribute("aria-label", "More download options for " + title);
   row.format.textContent = format.toUpperCase();
   const facts = [];
   if (item.bytes) facts.push(readableBytes(item.bytes));
@@ -354,7 +363,12 @@ $("select-mode").onclick = () => { selecting = !selecting; selected.clear(); ren
 $("select-all").onclick = () => { for (const item of list) selected.add(item.id); renderMedia(); };
 $("save-selection").onclick = async () => {
   $("save-selection").disabled = true;
-  try { await send("BATCH", {ids: [...selected]}); selecting = false; selected.clear(); renderMedia(); show("jobs"); }
+  try {
+    const ids = [...selected];
+    const qualities = ids.map(id => ({id, ...mediaRows.get(id).quality.downloadOptions()})).filter(q => q.choice);
+    await send("BATCH", {ids, qualities});
+    selecting = false; selected.clear(); renderMedia(); show("jobs");
+  }
   catch (error) { notify(error.message); updateBatch(); }
 };
 $("history-search").oninput = renderJobs;

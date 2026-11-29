@@ -2,7 +2,7 @@ import { classifyMedia, fromResponse } from "./discovery.js";
 import { downloadPath, hostOf, normalizeOptions, outputDetails, readSettings, siteSettings } from "./preferences.js";
 import { createJobs } from "./jobs.js";
 import { sessionFor } from "./media-request.js";
-import { downloadSource, mediaCatalog, renditionChoices, xMediaSource } from "./catalog.js";
+import { availableQualities, downloadSource, mediaCatalog, xMediaSource } from "./catalog.js";
 
 const httpPages = ["http://*/*", "https://*/*"];
 const panelUrl = chrome.runtime.getURL("panel.html");
@@ -242,7 +242,7 @@ async function makeRecipe(card, input, settings, tab, pageText) {
     private: !!tab.incognito, sessionOnly: !prefs.history || !!tab.incognito};
 }
 
-async function addItems(items, options, tab) {
+async function addItems(items, options, tab, perItem) {
   const settings = await readSettings();
   const matches = new Map(), recipes = [];
   function pageText(selector) {
@@ -256,7 +256,7 @@ async function addItems(items, options, tab) {
   // Keep large pastes responsive while hashing every requested source.
   for (let i = 0; i < items.length; i += 64) {
     const group = items.slice(i, i + 64);
-    recipes.push(...await Promise.all(group.map(item => makeRecipe(item, options, settings, tab, pageText))));
+    recipes.push(...await Promise.all(group.map(item => makeRecipe(item, perItem?.get(item.id) || options, settings, tab, pageText))));
   }
   return jobs.add(recipes);
 }
@@ -304,7 +304,11 @@ async function fromPanel(message) {
     const state = await readCatalog(tabId);
     const {byId} = mediaCatalog(state.items);
     const items = [...new Set(ids.map(id => byId.get(id)))].map(item => withCaptions(item, state));
-    return addItems(items, {}, tab);
+    const perItem = new Map();
+    for (const {id, choice, qualityLabel} of message.qualities || []) {
+      if (byId.has(id)) perItem.set(byId.get(id).id, {choice, qualityLabel});
+    }
+    return addItems(items, {}, tab, perItem);
   }
   if (["INSPECT","DETAILS","SAVE"].includes(type)) {
     const item = await getItem(tabId, itemId);
@@ -314,12 +318,8 @@ async function fromPanel(message) {
     }
     if (type === "DETAILS") {
       const tab = await pageContext(tabId), prefs = siteSettings(await readSettings(), hostOf(tab.url));
-      const details = await engine({action: "details", item, sessionOrigin: sessionFor(tab.url, item.url, prefs.sessionMedia)});
-      if (item.renditions?.length && (!item.hasMaster || details.qualityError)) {
-        const live = details.qualities.some(q => q.live);
-        details.qualities = renditionChoices(item);
-        if (live) for (const quality of details.qualities) quality.live = true;
-      }
+      const details = await engine({action:"details", item, tracksOnly:message.tracksOnly, sessionOrigin:sessionFor(tab.url, item.url, prefs.sessionMedia)});
+      if (!message.tracksOnly) details.qualities = availableQualities(item, details.qualities);
       return details;
     }
     return engine({action: "inspect", kind: item.kind, url: item.url});
