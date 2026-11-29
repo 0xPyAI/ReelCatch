@@ -1,3 +1,5 @@
+import {youtubeInterfaceSound, youtubeMediaSource, youtubeVideoId} from "./youtube.js";
+
 // X gives each encoding a different filename, but keeps the video ID in every CDN path.
 export function xMediaSource(value) {
   if (typeof value === "string" && !/^https?:\/\/video\.twimg\.com[:/]/i.test(value)) return null;
@@ -33,19 +35,37 @@ function sourceOrder(a, b) {
 }
 
 function sourceFormat(source) {
-  return source.kind === "file" ? {kind:"file", ext:source.audio ? "m4a" : "mp4", mediaType:source.audio ? "audio" : "video"}
+  if (source.kind === "dash") return {kind:"dash",ext:"mpd",mediaType:"stream"};
+  return source.kind === "file" ? {kind:"file", ext:source.ext || (source.audio ? "m4a" : "mp4"), mediaType:source.audio ? "audio" : "video"}
     : {kind:"hls", ext:"m3u8", mediaType:source.audio ? "audio" : "stream"};
 }
 
 // Keep the original catalog and request URLs intact. Old card IDs also resolve after a master appears.
-export function mediaCatalog(rawItems) {
+export function mediaCatalog(rawItems, pageUrl, documentId) {
   const groups = new Map();
-  for (const item of rawItems) {
-    const source = xMediaSource(item.url);
+  const watchId = youtubeVideoId(pageUrl), assets = new Map(), watchManifests = new Set();
+  const sources = rawItems.map(item => ({item,yt:youtubeMediaSource(item.url)}));
+  for (const {item,yt} of sources) {
+    if (!yt?.asset) continue;
+    if (item.youtubeId || yt.publicId) assets.set(yt.asset, item.youtubeId || yt.publicId);
+    if (watchId && (item.frame === "frame-0" || (documentId && item.frame === documentId))
+        && yt.kind !== "file" && ["youtube","yt_live_broadcast"].includes(yt.service)) watchManifests.add(yt.asset);
+  }
+  // Some watch players give their sole first-party manifest an opaque playback ID.
+  // Only associate an unlabelled family in the top document when its manifests agree on one asset.
+  if (watchManifests.size === 1) {
+    const [asset] = watchManifests;
+    if (!assets.has(asset)) assets.set(asset,watchId);
+  }
+  for (const {item,yt} of sources) {
+    if (youtubeInterfaceSound(item.url)) continue;
+    const source = yt || xMediaSource(item.url);
     if (source?.fragment) continue;
-    const id = source?.id || item.id || item.url;
+    const youtubeId = yt && (yt.publicId || assets.get(yt.asset));
+    const id = yt ? "youtube/" + (youtubeId || yt.asset) : source?.id || item.id || item.url;
     if (!groups.has(id)) groups.set(id, []);
-    groups.get(id).push({item, ...source});
+    groups.get(id).push({item, ...source, youtubeId, width:source?.width || item.width, height:source?.height || item.height,
+      audio:source?.audio || item.mediaType === "audio", bitrate:source?.bitrate || item.bitrate, ext:yt && (yt.ext || item.ext)});
   }
   const items = [], byId = new Map();
   for (const [id, members] of groups) {
@@ -56,10 +76,14 @@ export function mediaCatalog(rawItems) {
       for (const source of members) if (!paths.has(source.path)) paths.set(source.path, source);
       const ordered = [...paths.values()].sort(sourceOrder);
       const primary = ordered[0];
-      const renditions = ordered.filter(source => !source.master).map(({item, path, kind, width, height, audio, bitrate, codec}) => ({
-        id:path, url:item.url, kind, width:width || item.width, height:height || item.height, audio, bitrate, codec
+      const renditions = ordered.filter(source => !source.master).map(({item, path, kind, ext, width, height, audio, bitrate, codec}) => ({
+        id:path, url:item.url, kind, ext, width, height, audio, bitrate, codec, language:item.language
       }));
       card = {...primary.item, ...sourceFormat(primary), id, hasMaster:!!primary.master, renditions};
+      if (primary.asset) {
+        card.youtubeId = primary.youtubeId;
+        if (watchId && watchId === primary.youtubeId) card.pagePreviewId = watchId;
+      }
       if (!card.height && primary.height) { card.height = primary.height; card.width = primary.width; }
       for (const key of ["title", "poster", "duration", "captions"]) {
         if (!card[key] || (key === "captions" && !card[key].length)) {
@@ -67,10 +91,14 @@ export function mediaCatalog(rawItems) {
           if (source) card[key] = source.item[key];
         }
       }
+      if (card.pagePreviewId && !card.poster) card.poster = "https://i.ytimg.com/vi/" + card.pagePreviewId + "/hqdefault.jpg";
     }
     items.push(card);
     byId.set(id, card);
-    for (const {item} of members) byId.set(item.id || item.url, card);
+    for (const {item,asset} of members) {
+      byId.set(item.id || item.url, card);
+      if (asset) byId.set("youtube/" + asset, card);
+    }
   }
   return {items, byId};
 }
@@ -79,8 +107,8 @@ const observed = "observed/";
 export function renditionChoices(card) {
   return (card.renditions || []).map(r => {
     const size = r.width && r.height ? r.width + " × " + r.height : "Source quality";
-    const description = r.audio ? ["Audio", r.bitrate ? Math.round(r.bitrate / 1000) + " kbps" : ""] : [size, r.codec, r.kind === "file" ? "MP4" : ""];
-    return {id:observed + r.id, label:description.filter(Boolean).join(" · "), width:r.width, height:r.height, bitrate:r.bitrate, audio:r.audio};
+    const description = r.audio ? ["Audio", r.language, r.bitrate ? Math.round(r.bitrate / 1000) + " kbps" : ""] : [size, r.codec, r.kind === "file" ? (r.ext || "mp4").toUpperCase() : ""];
+    return {id:observed + r.id, label:description.filter(Boolean).join(" · "), width:r.width, height:r.height, bitrate:r.bitrate, audio:r.audio, language:r.language};
   });
 }
 
@@ -88,7 +116,7 @@ export function availableQualities(card, inspected = []) {
   if (!card.renditions || (!card.renditions.length && inspected.some(q => q.id === "source"))) return inspected;
   const detected = new Map(renditionChoices(card).map(q => [q.id, q]));
   const variants = inspected.filter(q => q.id !== "source").map(q => {
-    const path = q.url && xMediaSource(q.url)?.path;
+    const path = q.url && (xMediaSource(q.url) || youtubeMediaSource(q.url))?.path;
     if (!path) return q;
     const observedId = observed + path;
     detected.delete(observedId);

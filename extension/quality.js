@@ -1,6 +1,9 @@
 import { availableQualities, downloadSource } from "./catalog.js";
 import { mediaRequest, sessionFor } from "./media-request.js";
-import { preferredVideoChoice } from "./preferences.js";
+import { preferredCaption, preferredVideoChoice } from "./preferences.js";
+
+const audioExports = ["m4a","mp3"].map(format => ({id:"export/" + format, format, label:"Audio only · " + format.toUpperCase()}));
+const isAudioFormat = format => format === "mp3" || format === "m4a";
 
 function resolution(height) {
   return Number.isFinite(height) && height > 0 ? Math.round(height) + "p" : "";
@@ -36,6 +39,7 @@ async function inspect(item, origin, signal) {
 }
 
 function shortLabel(choice) {
+  if (choice.format) return choice.format.toUpperCase();
   return choice.audio ? "Audio" : resolution(choice.height) || bitrateLabel(choice.bitrate) || choice.label?.split(" · ")[0] || "Original";
 }
 
@@ -83,19 +87,23 @@ export function createQualityPicker(onChange) {
     const automatic = downloadQuality(item, prefs, inspected, previewHeight) || (item.kind === "file" ? "Original" : "Auto");
     const fixed = item.kind === "file" || inspected?.[0]?.id === "source";
     const qualities = availableQualities(item, inspected).filter(q => q.id !== "source");
-    const current = selected && (qualities.find(q => q.id === selected.id)
+    const current = selected && (audioExports.find(q => q.id === selected.id) || qualities.find(q => q.id === selected.id)
       || qualities.find(q => q.observedId === selected.id || (!item.hasMaster && q.id === selected.observedId)));
     if (current) selected = current;
     const prefer = prefs.qualityHeight ? "Prefer " + prefs.qualityHeight + "p or lower" : "Highest available";
     let autoLabel = "Automatic · " + (automatic === "Auto" ? prefer : automatic);
     if (fixed && !qualities.length) autoLabel = automatic === "Original" ? "Original quality" : automatic + " · Original";
-    const entries = [{id:"auto", label:autoLabel}, ...qualities];
+    const entries = [{id:"auto", label:autoLabel}, ...qualities, ...audioExports];
     if (selected && !current) {
       entries.push({...selected, label:selected.label + (pending ? " · checking availability" : " · unavailable"), disabled:true});
     }
     if (pending && item.kind !== "file") entries.push({id:"loading",label:"Loading qualities…",disabled:true});
     if (error && item.kind !== "file") entries.push({id:"error",label:"Could not read the playlist qualities",disabled:true});
-    state = {entries, value:selected?.id || "auto", label:selected ? shortLabel(selected) : automatic,
+    let format = prefs.format;
+    if (selected?.format) format = selected.format;
+    else if (selected?.audio) format = isAudioFormat(format) ? format : "m4a";
+    else if (selected && isAudioFormat(format)) format = "source";
+    state = {entries, format, audioSelected:!!(selected?.audio || selected?.format), value:selected?.id || "auto", label:selected ? shortLabel(selected) : automatic,
       live:!!inspected?.length && inspected.every(q => q.live), error, unavailable:!!selected && !current};
     for (const listener of listeners) listener(state);
   }
@@ -127,9 +135,15 @@ export function createQualityPicker(onChange) {
       }
       refresh();
     },
-    downloadOptions() {
+    downloadOptions(format = state.format, language = prefs.audioLanguage) {
       if (state.unavailable) throw new Error(pending ? "Checking whether this quality is still available. Try again in a moment." : "This quality is unavailable. Choose another quality to download.");
-      return selected ? {choice:selected.id, qualityLabel:shortLabel(selected)} : {};
+      if (isAudioFormat(format)) {
+        const tracks = state.entries.filter(q => q.audio && !q.disabled);
+        const track = selected && !selected.format ? selected : preferredCaption(tracks, language || "");
+        return {choice:track?.id || "auto", format, qualityLabel:format.toUpperCase()};
+      }
+      if (!selected || selected.format) return {};
+      return {choice:selected.id, qualityLabel:shortLabel(selected), ...(format !== prefs.format ? {format} : {})};
     },
     noteHeight(url, height) {
       if (url === item?.url && height > 0 && height !== previewHeight) { previewHeight = height; refresh(); }

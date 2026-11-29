@@ -2,7 +2,7 @@
   "manifest_version": 3,
   "name": "ReelCatch Video Downloader",
   "short_name": "ReelCatch",
-  "version": "2.1.5",
+  "version": "2.1.6",
   "minimum_chrome_version": "127",
   "incognito": "split",
   "description": "Download videos, audio and captions, record live HLS, and queue media in Brave.",
@@ -28,6 +28,10 @@
     "matches": ["http://*/*", "https://*/*"],
     "js": ["scan.js"],
     "all_frames": true,
+    "run_at": "document_idle"
+  }, {
+    "matches": ["https://www.youtube.com/*", "https://youtube.com/*", "https://m.youtube.com/*", "https://music.youtube.com/*"],
+    "js": ["youtube-page.js"],
     "run_at": "document_idle"
   }],
   "commands": {

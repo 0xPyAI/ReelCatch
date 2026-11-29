@@ -217,6 +217,21 @@ function choices(playlist) {
   return [{ id: "source", label: "Source quality", url: playlist.url }];
 }
 
+function audioPlaylists(playlist) {
+  const tracks = new Map();
+  for (const line of playlist.lines) {
+    if (!line.startsWith("#EXT-X-MEDIA:")) continue;
+    const fields = attributes(line), uri = fields.get("URI");
+    if (fields.get("TYPE") !== "AUDIO" || !uri) continue;
+    const url = httpUrl(uri, playlist.url), language = fields.get("LANGUAGE"), name = fields.get("NAME");
+    const group = fields.get("GROUP-ID");
+    const id = "audio-hls/" + JSON.stringify([group, name, language || ""]);
+    tracks.set(id, {id, url, audio:true, language, default:fields.get("DEFAULT") === "YES",
+      label:["Audio", name || language || group, group !== name ? group : ""].filter(Boolean).join(" · ")});
+  }
+  return [...tracks.values()];
+}
+
 export async function inspectHls(url, signal, fetchMedia) {
   const playlist = await readPlaylist(url, signal, {fetchMedia});
   return choices(playlist).map(({ id, label, line, url, width, height, bitrate, fields }) => {
@@ -229,7 +244,7 @@ export async function inspectHls(url, signal, fetchMedia) {
     if (!height && codecs?.every(codec => /^(?:mp4a|aac|ac-3|ec-3|opus|flac|alac)(?:\.|$)/i.test(codec.trim()))) quality.audio = true;
     if (!line && !playlist.lines.includes("#EXT-X-ENDLIST")) quality.live = true;
     return quality;
-  });
+  }).concat(audioPlaylists(playlist));
 }
 
 export async function inspectHlsTracks(url, signal, fetchMedia) {
@@ -677,7 +692,14 @@ export async function saveHls(url, choiceId, writable, settings = {}) {
   let recording;
   try {
     if (!recordLive && settings.waitIfPaused) await whenResumed(settings.waitIfPaused, active);
-    const playlist = await readPlaylist(url, active, {fetchMedia: settings.fetchMedia});
+    let playlist = await readPlaylist(url, active, {fetchMedia: settings.fetchMedia});
+    if (choiceId?.startsWith("audio-hls/")) {
+      const track = audioPlaylists(playlist).find(q => q.id === choiceId);
+      if (!track) throw new Error("This HLS audio track is no longer available.");
+      playlist = await readPlaylist(track.url, active, {inherited:playlist.definitions, fetchMedia:settings.fetchMedia});
+      if (track.language) settings = {...settings, audioLanguage:track.language};
+      choiceId = "auto";
+    }
     const options = choices(playlist);
     const variant = !choiceId || choiceId === "auto"
       ? preferredVideoChoice(options, settings.qualityHeight) : options.find(item => item.id === choiceId);

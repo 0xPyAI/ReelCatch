@@ -1,6 +1,6 @@
 {
   "name": "reelcatch-for-brave",
-  "version": "2.1.5",
+  "version": "2.1.6",
   "private": true,
   "type": "module",
   "scripts": {

@@ -71,21 +71,28 @@ async function makeStill(tile, item, signal) {
   } finally { if (!parked) release(); }
 }
 
-export function createPreviews(getArtwork, notify) {
+export function createPreviews(getArtwork, notify, connectPage) {
   const tiles = new Map(), waiting = new Set();
   const playerDialog = document.getElementById("preview-dialog");
-  let running = 0, active;
+  let running = 0, active, hoverTimer, hoverTile;
+
+  function cancelHover(tile) {
+    if (tile && tile !== hoverTile) return;
+    clearTimeout(hoverTimer); hoverTile = null;
+  }
 
   function controls(tile) {
     const playing = active?.tile === tile && !active.full;
     tile.button.dataset.playing = String(playing);
     tile.button.setAttribute("aria-pressed", String(playing));
-    const label = (playing ? "Stop preview" : "Play preview") + " — " + tile.title;
+    const action = playing ? (active.hover ? "Keep preview playing" : "Stop preview") : "Play preview";
+    const label = action + " — " + tile.title;
     tile.button.setAttribute("aria-label", label);
     tile.button.title = label;
   }
 
   function stop() {
+    cancelHover();
     if (!active) return;
     const previous = active;
     active = null;
@@ -102,24 +109,67 @@ export function createPreviews(getArtwork, notify) {
     tile.hasImage = false; tile.tried = false;
   }
 
-  function play(tile, full = false) {
+  function play(tile, full = false, hover = false) {
+    if (!hover && !full && active?.tile === tile && active.hover) { active.hover = false; controls(tile); return; }
     const toggleOff = active?.tile === tile && active.full === full;
     stop();
     if (toggleOff) return;
     tile.work?.abort();
     releaseStill(tile);
     const owner = new AbortController(), tried = new Set();
-    const current = {tile, full, owner};
+    const current = {tile, full, owner, hover};
     active = current;
     if (full) {
       document.getElementById("preview-title").textContent = tile.title;
       playerDialog.showModal();
     }
     controls(tile);
+    let triedPage = false;
+    function pagePreview() {
+      triedPage = true;
+      const port = connectPage(), image = new Image();
+      image.alt = tile.title;
+      image.className = full ? "page-preview" : "tile-player";
+      current.media = image;
+      let next, deadline, first = true;
+      function release() { clearTimeout(next); clearTimeout(deadline); port.disconnect(); }
+      owner.signal.addEventListener("abort", release, {once:true});
+      function frame() { port.postMessage({videoId:tile.item.pagePreviewId, large:full}); }
+      port.onMessage.addListener(message => {
+        if (owner.signal.aborted || current.media !== image) return;
+        if (message.frame?.startsWith("data:image/jpeg;base64,")) {
+          image.src = message.frame;
+          if (first) {
+            first = false; clearTimeout(deadline);
+            if (full) {
+              const link = document.createElement("a");
+              link.textContent = "Open on YouTube for sound and seeking";
+              link.href = "https://www.youtube.com/watch?v=" + tile.item.pagePreviewId;
+              link.target = "_blank"; link.rel = "noopener noreferrer";
+              document.getElementById("preview-player").replaceChildren(image, link);
+            } else tile.button.append(image);
+          }
+        }
+        next = setTimeout(frame, 80);
+      });
+      function fallback() {
+        if (current.media !== image || owner.signal.aborted) return;
+        current.media = null; image.remove();
+        owner.signal.removeEventListener("abort", release);
+        release();
+        void tryNext();
+      }
+      port.onDisconnect.addListener(() => { void chrome.runtime.lastError; fallback(); });
+      deadline = setTimeout(fallback, 3000);
+      frame();
+    }
     async function tryNext() {
       const candidates = previewSources(tile.item).filter(source => !tried.has(source.url));
+      if (!triedPage && tile.item.pagePreviewId && connectPage && (!full || tried.size || !candidates.length)) {
+        try { pagePreview(); return; } catch { triedPage = true; }
+      }
       const item = candidates[0];
-      if (!item) { stop(); notify("Brave couldn’t play this preview."); return; }
+      if (!item) { stop(); if (!current.hover) notify("Brave couldn’t play this preview."); return; }
       tried.add(item.url);
       const attempt = new AbortController(), signal = AbortSignal.any([owner.signal, attempt.signal]);
       const media = mediaElement(item, full);
@@ -135,7 +185,7 @@ export function createPreviews(getArtwork, notify) {
       media.addEventListener("error", failed, {signal});
       media.addEventListener("loadedmetadata", () => tile.quality.noteHeight(item.url, media.videoHeight), {signal});
       media.addEventListener("ended", () => { if (!full) stop(); }, {signal});
-      const timeout = setTimeout(failed, candidates.length > 1 ? 6000 : 18000);
+      const timeout = setTimeout(failed, full && tile.item.pagePreviewId && !triedPage ? 3500 : candidates.length > 1 ? 6000 : 18000);
       signal.addEventListener("abort", () => clearTimeout(timeout), {once:true});
       try {
         await attachPreview(media, item, signal);
@@ -215,6 +265,16 @@ export function createPreviews(getArtwork, notify) {
     button.append(art, glyph, duration);
     const tile = {button, art, item, title, quality};
     tiles.set(button, tile); observer.observe(button);
+    button.onpointerenter = e => {
+      if (e.pointerType === "touch" || (tile.item.mediaType === "audio" && !tile.item.pagePreviewId) || active?.full || active?.tile === tile) return;
+      cancelHover();
+      hoverTile = tile;
+      hoverTimer = setTimeout(() => { if (tile.visible && !document.hidden) void play(tile, false, true); }, 180);
+    };
+    button.onpointerleave = () => {
+      cancelHover(tile);
+      if (active?.tile === tile && active.hover) stop();
+    };
     button.onclick = () => play(tile);
     return {
       button, open: () => play(tile, true),
@@ -228,6 +288,7 @@ export function createPreviews(getArtwork, notify) {
         controls(tile); schedule(tile);
       },
       destroy() {
+        cancelHover(tile);
         observer.unobserve(button); waiting.delete(tile); tiles.delete(button);
         tile.visible = false; quality.setVisible(false); tile.work?.abort(); releaseStill(tile);
         if (active?.tile === tile) stop();

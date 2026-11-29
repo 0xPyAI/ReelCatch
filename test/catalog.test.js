@@ -14,6 +14,46 @@ const xVideo = "https://video.twimg.com/amplify_video/2127002056393175040/";
 const xMaster = xVideo + "pl/jJiCKhZ6r_GINRVM.m3u8?tag=29&variant_version=1";
 const xVariant = xVideo + "pl/avc1/996x1170/BTQUBEj1ugpZj847.m3u8";
 
+test("YouTube master, child and page-published audio share one watch card and exclude voice-search sounds", () => {
+  const id = "ox9A-v_QAbA", watch = "https://www.youtube.com/watch?v=" + id;
+  const host = "https://manifest.googlevideo.com/api/manifest/";
+  const tail = "/id/a31f40faffd001b0/source/youtube/file/index.m3u8";
+  const master = {id:"parent",url:host + "hls_variant/expire/100" + tail,kind:"hls"};
+  const child = {id:"child",url:host + "hls_playlist/itag/313" + tail,kind:"hls"};
+  const renewed = {...master,id:"new",url:master.url.replace("/100/", "/200/")};
+  const audio = {id:"sound",youtubeId:id,url:"https://rr1.googlevideo.com/videoplayback?id=o-private&itag=140&mime=audio%2Fmp4",
+    kind:"file",ext:"m4a",mediaType:"audio",bitrate:128000,title:"Badminton",language:"en"};
+  const sounds = ["open","no_input","success","failure"].map(name => ({id:name,url:"https://www.youtube.com/s/search/audio/" + name + ".mp3"}));
+  const segment = {id:"segment",url:audio.url + "&sq=4"};
+  const raws = [renewed,child,master,audio,segment,...sounds];
+  const catalog = mediaCatalog(raws, watch);
+  assert.equal(catalog.items.length, 1);
+  const [card] = catalog.items;
+  assert.equal(card.id, "youtube/" + id);
+  assert.equal(card.pagePreviewId, id);
+  assert.equal(card.title, "Badminton");
+  assert.match(card.poster, /ox9A-v_QAbA/);
+  assert.equal(card.url, renewed.url);
+  for (const item of [master,child,renewed,audio]) assert.equal(catalog.byId.get(item.id),card);
+  for (const item of [...sounds,segment]) { assert.equal(catalog.byId.has(item.id),false); assert.equal(classifyMedia(item.url,"audio/mpeg"),null); }
+  assert.equal(classifyMedia("https://music.example/s/search/audio/open.mp3").ext, "mp3");
+  const qualities = availableQualities(card,[{id:"v-1",label:"2160p",height:2160,url:child.url.replace("/313/","/313/expire/100/")}]);
+  assert.deepEqual(qualities.map(q => !!q.audio), [false,true]);
+  assert.equal(downloadSource(card,{choice:qualities[1].id}).item.url,audio.url);
+  const other = {...master,id:"other",url:master.url.replace("a31f40faffd001b0","a31f40faffd001b1")};
+  const others = mediaCatalog([master,other], watch);
+  assert.equal(others.items.length,2);
+  assert.equal(others.byId.get("other").pagePreviewId,undefined);
+  assert.equal(mediaCatalog([master], "https://example.test").items[0].pagePreviewId,undefined);
+  const [opaque] = mediaCatalog([{...master,url:master.url.replace("a31f40faffd001b0","o-private")},audio],watch).items;
+  assert.equal(opaque.pagePreviewId,id);
+  const unknown = {...master,frame:"watch-doc",url:master.url.replace("a31f40faffd001b0","o-opaque-playlist")};
+  assert.equal(mediaCatalog([unknown,audio],watch,"watch-doc").items.length,1);
+  assert.equal(mediaCatalog([{...unknown,frame:"another-frame"},audio],watch,"watch-doc").items.length,2);
+  const transport = "https://rr1.googlevideo.com/videoplayback/id/a31f40faffd001b0/itag/140/sq/0/file/fragment.mp4";
+  assert.equal(classifyMedia(transport,"video/mp4"),null);
+});
+
 test("X playback requests, complete MP4s and old MIME classifications yield one playable card", () => {
   const init = xVideo + "vid/avc1/0/0/996x1170/TAv9Pbx3kzKQ5Icu.mp4";
   const file = xVideo + "vid/avc1/720x844/full.mp4?tag=16";
@@ -149,7 +189,7 @@ test("the quality picker merges detected files with every master variant and pre
   assert.ok(availableQualities(observed,[{id:"source",live:true}]).every(q => q.live));
 });
 
-test("fixed files expose only their original quality and an unreadable master keeps its detected renditions selectable", async t => {
+test("fixed files offer original video and audio exports and an unreadable master keeps its detected renditions selectable", async t => {
   const prefs = {format:"source",qualityHeight:360};
   let state, onError;
   const failed = new Promise(resolve => { onError = resolve; });
@@ -157,7 +197,10 @@ test("fixed files expose only their original quality and an unreadable master ke
   const fetcher = t.mock.method(globalThis, "fetch", async () => { throw new Error("Playlist unavailable"); });
   picker.update({url:"https://example.test/movie.mp4",kind:"file",height:720}, prefs);
   picker.setVisible(true);
-  assert.deepEqual(state.entries, [{id:"auto",label:"720p · Original"}]);
+  assert.deepEqual(state.entries.map(q => q.label), ["720p · Original","Audio only · M4A","Audio only · MP3"]);
+  picker.choose("export/mp3");
+  assert.deepEqual(picker.downloadOptions(), {choice:"auto",format:"mp3",qualityLabel:"MP3"});
+  picker.choose("auto");
   assert.equal(fetcher.mock.callCount(), 0);
   const card = mediaCatalog([master, low]).items[0];
   picker.update(card, prefs);
@@ -243,12 +286,13 @@ test("detected sources, selection and pasted batches keep all entries and associ
   assert.equal(batch.length, 1);
   const key = "recipe:" + batch[0];
   assert.equal((await session.get(key))[key].item.url, master.url);
-  const batchChoices = [{id:cards[0].id,choice:"v-0-1170-900000",qualityLabel:"1170p"}, {id:stream.id,choice:"v-2-360-200000",qualityLabel:"360p"}];
+  const batchChoices = [{id:cards[0].id,choice:"v-0-1170-900000",qualityLabel:"1170p"}, {id:stream.id,choice:"auto",format:"mp3",qualityLabel:"MP3"}];
   const queued = await send({type:"BATCH", ids:[cards[0].id,stream.id], qualities:batchChoices});
   for (const [i,id] of queued.entries()) {
     const saved = (await session.get("recipe:" + id))["recipe:" + id];
     assert.equal(saved.options.choice, batchChoices[i].choice);
     assert.equal(saved.options.qualityLabel, batchChoices[i].qualityLabel);
+    assert.equal(saved.options.format, batchChoices[i].format || "source");
   }
 
   const [one] = await send({type:"MANUAL", urls:xVariant + "," + xMaster});
@@ -263,4 +307,26 @@ test("detected sources, selection and pasted batches keep all entries and associ
   assert.equal((await session.get("recipe:" + mixed[1]))["recipe:" + mixed[1]].item.url, normal);
   const differentOutput = await send({type:"MANUAL", urls:xMaster, options:{format:"mp3"}});
   assert.notEqual(differentOutput[0], one);
+
+  const watchId = "ox9A-v_QAbA", watchDoc = "watch-document";
+  page.url = "https://www.youtube.com/watch?v=" + watchId;
+  const cdn = "https://manifest.googlevideo.com/api/manifest/";
+  const sender = {...document,url:page.url,documentId:watchDoc};
+  events.committed({tabId:page.id,frameId:0,documentId:watchDoc,url:page.url,timeStamp:Date.now()});
+  await send({type:"DISCOVER",items:[
+    {url:cdn + "hls_variant/id/a31f40faffd001b0/source/youtube/file/index.m3u8"},
+    {url:cdn + "hls_playlist/id/a31f40faffd001b0/itag/313/source/youtube/file/index.m3u8"},
+    {url:"https://www.youtube.com/s/search/audio/open.mp3"}
+  ]},sender);
+  chrome.scripting = {async executeScript(request) {
+    assert.deepEqual(request.target, {tabId:page.id,documentIds:[watchDoc]});
+    assert.deepEqual(request.args,[watchId]);
+    return [{result:[{url:"https://rr1.googlevideo.com/videoplayback?itag=18&id=o-public",mime:"video/mp4",title:"Badminton",height:360}]}];
+  }};
+  await send({type:"YOUTUBE_MEDIA"},sender);
+  const youtube = await send({type:"LIST"});
+  assert.equal(youtube.length,1);
+  assert.equal(youtube[0].pagePreviewId,watchId);
+  assert.equal(youtube[0].title,"Badminton");
+  assert.equal(badge,"1");
 });

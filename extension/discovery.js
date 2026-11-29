@@ -1,4 +1,5 @@
 import { xMediaSource } from './catalog.js';
+import { youtubeMediaSource, youtubeInterfaceSound } from './youtube.js';
 
 const audioExtensions = new Set(['aac', 'aif', 'aiff', 'flac', 'm4a', 'mka', 'mp3', 'oga', 'ogg', 'opus', 'wav', 'weba', 'wma']);
 const videoExtensions = new Set(['3g2', '3gp', 'asf', 'avi', 'flv', 'm4v', 'mkv', 'mov', 'mp4', 'mpe', 'mpeg', 'mpg', 'ogv', 'vob', 'webm', 'wmv']);
@@ -53,7 +54,7 @@ function format(ext) {
 }
 
 function identify(url, mime, filename = '') {
-  if (xMediaSource(url)?.fragment) return null;
+  if (xMediaSource(url)?.fragment || youtubeMediaSource(url)?.fragment || youtubeInterfaceSound(url)) return null;
   const basename = decoded(url.pathname.split('/').pop());
   if (isFragment(url, basename) || (filename && isFragment(url, filename))) return null;
   const type = typeof mime === 'string' ? mime.split(';', 1)[0].trim().toLowerCase() : '';

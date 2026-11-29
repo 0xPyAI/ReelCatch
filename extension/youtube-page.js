@@ -1,0 +1,77 @@
+(() => {
+  if (window !== top || !/^(?:(?:www|m|music)\.)?youtube\.com$/.test(location.hostname)) return;
+  const key = Symbol.for("reelcatch.youtubePlayer");
+  if (globalThis[key]) { globalThis[key](); return; }
+  function watchId() {
+    const u = new URL(location.href);
+    return u.pathname === "/watch" ? u.searchParams.get("v") : /^\/(?:shorts|live|embed)\/([\w-]+)/.exec(u.pathname)?.[1];
+  }
+  function currentVideo(id) {
+    if (!id || watchId() !== id) return;
+    const player = document.getElementById("movie_player");
+    const displayed = player?.closest("[video-id]")?.getAttribute("video-id");
+    if (!player || (displayed && displayed !== id) || player.matches(".ad-showing,.ad-interrupting")) return;
+    const video = player.querySelector("video.html5-main-video");
+    return video && !video.mediaKeys ? video : undefined;
+  }
+  let scheduled, closePreview;
+  function discover() {
+    clearTimeout(scheduled);
+    if (watchId()) scheduled = setTimeout(() => chrome.runtime.sendMessage({type:"YOUTUBE_MEDIA"}).catch(() => {}), 120);
+  }
+  document.addEventListener("yt-navigate-finish", discover);
+  document.addEventListener("loadedmetadata", e => { if (e.target === currentVideo(watchId())) discover(); }, true);
+  chrome.runtime.onMessage.addListener(m => { if (m?.type === "RESCAN") discover(); });
+  chrome.runtime.onConnect.addListener(port => {
+    if (port.name !== "reelcatch-youtube-preview" || port.sender?.id !== chrome.runtime.id) return;
+    closePreview?.();
+    const canvas = document.createElement("canvas");
+    const context = canvas.getContext("2d", {alpha:false});
+    const interactions = new AbortController();
+    let id, video, source, resumePosition, originalMute, lastTime, closed = false;
+    function close() {
+      if (closed) return;
+      closed = true;
+      interactions.abort();
+      if (closePreview === close) closePreview = null;
+      if (resumePosition !== undefined && video === currentVideo(id) && video.currentSrc === source) {
+        video.pause();
+        if (Number.isFinite(video.duration)) video.currentTime = resumePosition;
+      }
+      if (resumePosition !== undefined && video.muted) video.muted = originalMute;
+      port.disconnect();
+    }
+    closePreview = close;
+    port.onDisconnect.addListener(close);
+    port.onMessage.addListener(async message => {
+      try {
+        if (!video) {
+          id = message.videoId;
+          video = currentVideo(id);
+          if (!video) { close(); return; }
+          source = video.currentSrc;
+          if (video.paused) {
+            resumePosition = video.currentTime; originalMute = video.muted;
+            // Hand the player back before its own controls handle a user action.
+            const controls = video.closest("#movie_player");
+            controls.addEventListener("pointerdown", close, {capture:true,signal:interactions.signal});
+            document.addEventListener("keydown", close, {capture:true,signal:interactions.signal});
+            video.muted = true;
+            await video.play();
+          }
+        }
+        if (closed || video !== currentVideo(id) || video.currentSrc !== source || video.ended) { close(); return; }
+        if (video.readyState < 2 || !video.videoWidth || video.currentTime === lastTime) { port.postMessage({waiting:true}); return; }
+        const scale = Math.min(1, (message.large ? 640 : 256) / video.videoWidth, (message.large ? 360 : 160) / video.videoHeight);
+        const width = Math.max(1, Math.round(video.videoWidth * scale)), height = Math.max(1, Math.round(video.videoHeight * scale));
+        if (canvas.width !== width || canvas.height !== height) { canvas.width = width; canvas.height = height; }
+        context.drawImage(video, 0, 0, width, height);
+        lastTime = video.currentTime;
+        port.postMessage({frame:canvas.toDataURL("image/jpeg", 0.73)});
+      } catch { close(); }
+    });
+  });
+  window.addEventListener("pagehide", () => closePreview?.());
+  globalThis[key] = discover;
+  discover();
+})();

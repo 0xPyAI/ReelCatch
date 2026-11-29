@@ -138,13 +138,16 @@ function integer(value, label, min = 0) {
 }
 
 export async function inspectDash(url, signal, fetchMedia) {
-  const { choices } = await readManifest(url, signal, fetchMedia);
-  return choices.map(({ id, kind, width, height, bandwidth, codecs }) => {
+  const { choices, audio } = await readManifest(url, signal, fetchMedia);
+  const all = choices === audio ? choices : [...choices, ...audio];
+  return all.map(({ id, kind, width, height, bandwidth, codecs, language, label, main }) => {
     const quality = kind === 'audio' ? 'Audio' : height > 0 ? height + 'p' : 'Video';
     const size = width && height ? width + ' × ' + height : '';
     const codec = codecs.split(/[.,]/)[0];
     const bitrate = bandwidth > 0 ? Math.round(bandwidth / 1000) + ' kb/s' : '';
-    return { id, label: [quality, size, codec, bitrate].filter(Boolean).join(' · '), width, height, bitrate: bandwidth, audio: kind === 'audio' };
+    const track = kind === 'audio' ? label || (language !== 'und' && language) : '';
+    return { id, label: [quality, track, size, codec, bitrate].filter(Boolean).join(' · '), width, height, bitrate: bandwidth,
+      audio: kind === 'audio', language, default:main };
   });
 }
 
@@ -407,7 +410,8 @@ export async function saveDash(url, choiceId, writable, {
   const manifest = await readManifest(url, signal, fetchMedia);
   const preferences = languagePreferences(audioLanguage);
   const selected = choiceId && choiceId !== 'best' && choiceId !== 'auto'
-    ? manifest.choices.find(track => track.id === choiceId) : automaticChoice(manifest.choices, qualityHeight, preferences);
+    ? manifest.choices.find(track => track.id === choiceId) || manifest.audio.find(track => track.id === choiceId)
+    : automaticChoice(manifest.choices, qualityHeight, preferences);
   if (!selected) throw new Error('That DASH quality is no longer available. Refresh the quality list.');
   const selectedPlan = plan(selected, manifest);
   const root = await navigator.storage.getDirectory();

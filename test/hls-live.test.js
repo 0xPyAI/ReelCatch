@@ -152,6 +152,25 @@ test("timed recording chooses a quality and a separate audio rendition from a ro
   assert.ok(!paths.includes("/high.m3u8") && !paths.includes("/en.m3u8"));
 });
 
+test("selecting a separate HLS soundtrack saves only that audio playlist", mediaTest, async t => {
+  const master = ['#EXTM3U', '#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="sound",LANGUAGE="es",NAME="Spanish",URI="sound.m3u8"',
+    '#EXT-X-STREAM-INF:BANDWIDTH=400000,RESOLUTION=96x64,AUDIO="sound"', 'video.m3u8'].join("\n");
+  const {root, paths} = await origin(t, path => {
+    if (path === "/master.m3u8") return master;
+    if (path === "/sound.m3u8") return rolling("audio",1,false,true);
+    if (/^\/audio-\d+\.ts$/.test(path)) return readFile(join(dir,path.slice(1)));
+  });
+  const url = root + "/master.m3u8", choices = await inspectHls(url);
+  const track = choices.find(q => q.audio);
+  assert.equal(track.language,"es");
+  assert.match(track.label,/Spanish/);
+  const result = output();
+  await saveHls(url,track.id,result.writable);
+  const probe = await result.probe("soundtrack");
+  assert.deepEqual(probe.streams.map(s => s.codec_name), ["aac"]);
+  assert.ok(!paths.includes("/video.m3u8"));
+});
+
 test("Cancel aborts the recording and a DRM declaration does not request a key", mediaTest, async t => {
   const protectedUri = '#EXT-X-KEY:METHOD=SAMPLE-AES,KEYFORMAT="com.apple.streamingkeydelivery",URI="license"';
   const {root, paths} = await origin(t, async path => {

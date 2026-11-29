@@ -11,7 +11,8 @@ $("side").hidden = isSide || !chrome.sidePanel?.open;
 let settings = normalizeSettings(), selecting = false, canOpenFiles = false, deleteTarget;
 const selected = new Set();
 const mediaRows = new Map();
-const previews = createPreviews(id => send("PREVIEW_ART", {itemId:id}), notify);
+const previews = createPreviews(id => send("PREVIEW_ART", {itemId:id}), notify,
+  () => chrome.tabs.connect(tab.id, {name:"reelcatch-youtube-preview",frameId:0}));
 const dialogs = setupDialogs(send, () => show("jobs"), id => mediaRows.get(id)?.preview.open(), notify);
 let tab, windowId, mode = "media", jobs = [], list = [], listRevision = 0, jobRevision = 0, noticeTimer, mediaFrame;
 
@@ -85,7 +86,7 @@ function basename(url) {
 
 function mediaCard(item) {
   const url = new URL(item.url);
-  const title = item.title || item.filename || basename(url) || tab?.title || "Media";
+  const title = item.title || (item.pagePreviewId && tab?.title?.replace(/ - YouTube$/, "")) || item.filename || basename(url) || tab?.title || "Media";
   let row = mediaRows.get(item.id);
   if (!row) {
     const article = el("article", "source-card"), body = el("div", "source-info");
@@ -116,6 +117,9 @@ function mediaCard(item) {
       qualityText.textContent = state.label;
       renderQualitySelect(select, state);
       select.title = state.entries.find(q => q.id === state.value)?.label || state.label;
+      const label = state.format && state.format !== "source" ? "Download " + state.format.toUpperCase() : "Download";
+      download.textContent = label;
+      download.setAttribute("aria-label", label + " — " + name.textContent);
     });
     select.onchange = () => quality.choose(select.value);
     select.onfocus = select.onpointerdown = () => quality.retry();
@@ -123,14 +127,14 @@ function mediaCard(item) {
     image.append(preview.button, checkbox);
     const actions = el("div", "source-actions"); actions.append(download, picker, more);
     body.append(name, meta, actions); article.append(image, body);
-    row = {article, preview, quality, name, format, facts, checkbox, download, select, more};
+    row = {article, preview, quality, name, format, facts, checkbox, select, more};
     mediaRows.set(item.id, row);
   }
   row.item = item;
   row.prefs = siteSettings(settings, hostOf(tab?.url) || url.hostname);
   const format = item.kind === "file" ? item.ext : item.kind;
   row.name.textContent = title; row.name.title = title;
-  row.select.setAttribute("aria-label", "Video quality for " + title);
+  row.select.setAttribute("aria-label", "Video quality and audio for " + title);
   row.more.setAttribute("aria-label", "More download options for " + title);
   row.format.textContent = format.toUpperCase();
   const facts = [];
@@ -142,8 +146,6 @@ function mediaCard(item) {
   row.checkbox.hidden = !selecting; row.checkbox.checked = selected.has(item.id);
   row.checkbox.setAttribute("aria-label", "Select " + title);
   row.article.classList.toggle("selected", row.checkbox.checked);
-  const label = row.prefs.format !== "source" ? "Download " + row.prefs.format.toUpperCase() : "Download";
-  row.download.textContent = label; row.download.setAttribute("aria-label", label + " — " + title);
   return row.article;
 }
 
@@ -322,7 +324,7 @@ async function refreshMedia() {
   const version = ++listRevision;
   const key = "media:" + tab?.id;
   const state = tab?.id != null ? (await chrome.storage.session.get(key))[key] : null;
-  if (version === listRevision) { list = mediaCatalog(state?.items || []).items; renderMedia(); }
+  if (version === listRevision) { list = mediaCatalog(state?.items || [], tab?.url, state?.documentId).items; renderMedia(); }
 }
 
 function show(section) {
@@ -387,7 +389,7 @@ chrome.storage.onChanged.addListener((changes, area) => {
   const catalog = area === "session" && changes["media:" + tab?.id];
   if (catalog) {
     listRevision++;
-    list = mediaCatalog(catalog.newValue?.items || []).items;
+    list = mediaCatalog(catalog.newValue?.items || [], tab?.url, catalog.newValue?.documentId).items;
     if (!mediaFrame) mediaFrame = requestAnimationFrame(() => { mediaFrame = null; renderMedia(); });
   }
   if (area === "local" && changes.preferences) {

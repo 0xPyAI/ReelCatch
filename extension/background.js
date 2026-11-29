@@ -3,6 +3,7 @@ import { downloadPath, hostOf, normalizeOptions, outputDetails, readSettings, si
 import { createJobs } from "./jobs.js";
 import { sessionFor } from "./media-request.js";
 import { availableQualities, downloadSource, mediaCatalog, xMediaSource } from "./catalog.js";
+import {publishedYoutubeMedia, youtubeMediaSource, youtubeVideoId} from "./youtube.js";
 
 const httpPages = ["http://*/*", "https://*/*"];
 const panelUrl = chrome.runtime.getURL("panel.html");
@@ -37,14 +38,16 @@ async function readCatalog(id) {
   return (await chrome.storage.session.get(key))[key] || {items: []};
 }
 
-async function updateBadge(id, items) {
-  const count = mediaCatalog(items).items.length;
+function catalogFor(state) { return mediaCatalog(state.items, state.pageUrl, state.documentId); }
+
+async function updateBadge(id, state) {
+  const count = catalogFor(state).items.length;
   await chrome.action.setBadgeText({tabId: id, text: count ? String(count) : ""}).catch(() => {});
 }
 
 async function storeCatalog(id, state) {
   await chrome.storage.session.set({[catalogKey(id)]: state});
-  await updateBadge(id, state.items);
+  await updateBadge(id, state);
 }
 
 function captionSources(value) {
@@ -72,7 +75,8 @@ function addCandidate(state, data, frame) {
   const properties = {
     // Response MIME and filenames carry more information than a URL suffix.
     ...(data.kind ? format : {}), title: data.title, filename: data.filename,
-    bytes: data.bytes, width: data.width, height: data.height, duration: data.duration
+    bytes: data.bytes, width: data.width, height: data.height, duration: data.duration,
+    youtubeId:data.youtubeId, bitrate:data.bitrate, language:data.language
   };
   for (const [key, val] of Object.entries(properties)) {
     const value = typeof val === "string" ? val.trim().slice(0, 240) : val;
@@ -89,6 +93,11 @@ function addCandidate(state, data, frame) {
 function record(id, items, source, pageCaptions) {
   return inOrder(catalogKey(id), async () => {
     const state = await readCatalog(id);
+    if (source.tab && source.frameId === 0) {
+      state.pageUrl ||= mediaUrl(source.tab.url || source.url);
+      state.documentId ||= source.documentId;
+    }
+    if (items.some(i => i.youtubeId && i.youtubeId !== youtubeVideoId(state.pageUrl))) return;
     if (source.timeStamp && state.since && source.timeStamp < state.since) return;
     if (source.frameId === 0 && source.documentId && state.documentId && source.documentId !== state.documentId) return;
     if (source.frameId > 0 && source.documentId) {
@@ -150,8 +159,18 @@ async function rescan(id) {
   } catch {
     // A tab may predate installation, so it has no registered scanner yet.
     const target = {tabId: id, allFrames: true};
-    await chrome.scripting.executeScript({target, files: ["scan.js"]});
+    await chrome.scripting.executeScript({target, files: ["youtube-page.js","scan.js"]});
   }
+}
+
+async function readYoutube(sender) {
+  const expected = youtubeVideoId(sender.tab.url || sender.url);
+  if (!expected || sender.frameId !== 0) return;
+  const target = sender.documentId ? {tabId:sender.tab.id,documentIds:[sender.documentId]} : {tabId:sender.tab.id,frameIds:[0]};
+  const [page] = await chrome.scripting.executeScript({target,world:"MAIN",func:publishedYoutubeMedia,args:[expected]});
+  const items = (page?.result || []).filter(item => youtubeMediaSource(item.url)?.asset)
+    .map(item => ({...item,youtubeId:expected}));
+  if (items.length) await record(sender.tab.id, items, sender);
 }
 
 function withCaptions(item, state) {
@@ -162,12 +181,12 @@ function withCaptions(item, state) {
 
 async function getItem(tabId, itemId) {
   const state = await readCatalog(tabId);
-  return withCaptions(mediaCatalog(state.items).byId.get(itemId), state);
+  return withCaptions(catalogFor(state).byId.get(itemId), state);
 }
 
 async function pageArtwork(tabId, itemId) {
   const state = await readCatalog(tabId);
-  const catalog = mediaCatalog(state.items);
+  const catalog = catalogFor(state);
   const item = catalog.byId.get(itemId);
   if (!item) return [];
   const frame = item.frame || "frame-0";
@@ -219,6 +238,7 @@ async function makeRecipe(card, input, settings, tab, pageText) {
   const requested = normalizeOptions(input, prefs);
   const selected = downloadSource(card, requested);
   const item = selected.item;
+  if (card.pagePreviewId && !item.title && tab.title) item.title = tab.title.replace(/ - YouTube$/, "");
   const options = {...selected.options, sessionOrigin:sessionFor(tab.url, item.url, prefs.sessionMedia)};
   if (options.intent === "record" && item.kind !== "hls") throw new Error("Live recording requires an HLS source.");
   let selectedText = "";
@@ -280,10 +300,10 @@ function manualItems(value, hint) {
 
 async function fromPanel(message) {
   const {type, tabId, itemId} = message;
-  if (type === "LIST") return mediaCatalog((await readCatalog(tabId)).items).items;
+  if (type === "LIST") return catalogFor(await readCatalog(tabId)).items;
   if (type === "RESCAN_TAB") {
     await rescan(tabId);
-    await inOrder(catalogKey(tabId), async () => updateBadge(tabId, (await readCatalog(tabId)).items));
+    await inOrder(catalogKey(tabId), async () => updateBadge(tabId, await readCatalog(tabId)));
     return true;
   }
   if (type === "PREVIEW_ART") return pageArtwork(tabId, itemId);
@@ -302,11 +322,11 @@ async function fromPanel(message) {
     if (!ids.length) throw new Error("Select at least one source to download.");
     const tab = await pageContext(tabId);
     const state = await readCatalog(tabId);
-    const {byId} = mediaCatalog(state.items);
+    const {byId} = catalogFor(state);
     const items = [...new Set(ids.map(id => byId.get(id)))].map(item => withCaptions(item, state));
     const perItem = new Map();
-    for (const {id, choice, qualityLabel} of message.qualities || []) {
-      if (byId.has(id)) perItem.set(byId.get(id).id, {choice, qualityLabel});
+    for (const {id, choice, qualityLabel, format} of message.qualities || []) {
+      if (byId.has(id)) perItem.set(byId.get(id).id, {choice, qualityLabel, format});
     }
     return addItems(items, {}, tab, perItem);
   }
@@ -330,7 +350,9 @@ async function fromPanel(message) {
 chrome.runtime.onMessage.addListener((message, sender, respond) => {
   if (!message || message.target === "engine" || sender.id !== chrome.runtime.id) return false;
   let work;
-  if (message.type === "DISCOVER" && sender.tab && mediaUrl(sender.url) && Array.isArray(message.items)) {
+  if (message.type === "YOUTUBE_MEDIA" && sender.tab) {
+    work = readYoutube(sender);
+  } else if (message.type === "DISCOVER" && sender.tab && mediaUrl(sender.url) && Array.isArray(message.items)) {
     const items = message.items.filter(item => item && typeof item === "object").map(({url, mime, title, width, height, duration, captions, poster}) =>
       ({url, mime, title, width, height, duration, captions, poster}));
     work = record(sender.tab.id, items, sender, message.pageCaptions);
@@ -360,7 +382,7 @@ chrome.contextMenus.onClicked.addListener((info, tab) => {
     const source = mediaUrl(info.srcUrl);
     const state = await readCatalog(tab.id);
     const detected = state.items.find(item => item.url === source);
-    let item = detected && mediaCatalog(state.items).byId.get(detected.id);
+    let item = detected && catalogFor(state).byId.get(detected.id);
     if (!item && source) {
       const format = classifyMedia(source);
       if (format) [item] = mediaCatalog([{id: crypto.randomUUID(), url: source, ...format}]).items;
@@ -382,7 +404,7 @@ chrome.storage.onChanged.addListener((changes, area) => {
 chrome.commands.onCommand.addListener(async (command, tab) => {
   if (command !== "save-first" || tab?.id == null) return;
   try {
-    const {items} = mediaCatalog((await readCatalog(tab.id)).items);
+    const {items} = catalogFor(await readCatalog(tab.id));
     const first = items.find(i => i.kind === "hls" || i.kind === "dash") || items[0];
     if (first) await addItems([await getItem(tab.id, first.id)], {}, tab);
     else await chrome.action.openPopup();

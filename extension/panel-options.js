@@ -52,6 +52,13 @@ export function setupDialogs(send, showJobs, openPlayer, notify) {
     labels(); dialog.showModal();
     picker.retry();
     current.unsubscribe = picker.subscribe(state => {
+      if (current.selectedQuality === undefined) $("format").value = state.format;
+      else if (current.selectedQuality !== state.value && (state.audioSelected || current.audioSelected)) {
+        const keepAudioFormat = state.audioSelected && !state.value.startsWith("export/") && ["m4a","mp3"].includes($("format").value);
+        if (!keepAudioFormat) $("format").value = state.format;
+      }
+      current.selectedQuality = state.value;
+      current.audioSelected = state.audioSelected;
       renderQualitySelect($("quality"), state);
       current.qualityError = state.error;
       if (state.live && !current.seenLive && $("intent").value === "download") $("intent").value = "record";
@@ -75,7 +82,16 @@ export function setupDialogs(send, showJobs, openPlayer, notify) {
   };
   $("quality").onchange = () => current?.picker.choose($("quality").value);
   $("intent").onchange = updateIntent;
-  $("format").onchange = labels; $("captions").onchange = labels;
+  $("format").onchange = () => {
+    const format = $("format").value;
+    if (current?.audioSelected) {
+      if (!["m4a","mp3"].includes(format)) current.picker.choose("auto");
+      else if (current.selectedQuality.startsWith("export/")) current.picker.choose("export/" + format);
+      $("format").value = format;
+    }
+    labels();
+  };
+  $("captions").onchange = labels;
   $("open-preview").onclick = () => {
     if (!current) return;
     const id = current.item.id;
@@ -98,7 +114,7 @@ export function setupDialogs(send, showJobs, openPlayer, notify) {
       end: intent === "download" ? $("clip-end").value : 0, maxDuration: intent === "record" ? Number($("record-minutes").value) * 60 : 0};
     $("confirm-download").disabled = true;
     try {
-      const quality = intent === "subtitle" ? {} : current.picker.downloadOptions();
+      const quality = intent === "subtitle" ? {} : current.picker.downloadOptions(opts.format, opts.audioLanguage);
       await send("SAVE",{itemId:current.item.id,options:{...opts,...quality}});
       dialog.close(); showJobs();
     }
