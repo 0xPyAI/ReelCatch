@@ -311,8 +311,9 @@ async function refreshJobs() {
 
 async function refreshMedia() {
   const version = ++listRevision;
-  const next = tab?.id != null ? await send("LIST") : [];
-  if (version === listRevision) { list = next; renderMedia(); }
+  const key = "media:" + tab?.id;
+  const state = tab?.id != null ? (await chrome.storage.session.get(key))[key] : null;
+  if (version === listRevision) { list = mediaCatalog(state?.items || []).items; renderMedia(); }
 }
 
 function show(section) {

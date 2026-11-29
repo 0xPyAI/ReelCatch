@@ -16,7 +16,7 @@ export function downloadQuality(item, prefs, choices, previewHeight) {
   if (!item.hasMaster && item.renditions?.length) {
     if (item.renditions.every(r => r.audio)) return "Audio";
     const selected = downloadSource(item, {choice: "auto", qualityHeight: prefs.qualityHeight}).item;
-    return resolution(selected.height);
+    if (selected.height) return resolution(selected.height);
   }
   // A player's current frame can describe a fixed source, but an adaptive download chooses its own rendition.
   if (item.kind === "file" || choices?.[0]?.id === "source") {

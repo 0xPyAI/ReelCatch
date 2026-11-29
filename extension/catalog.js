@@ -1,35 +1,49 @@
-// X names the master and each rendition differently, but puts the same video ID in their paths.
-function xPlaylist(item) {
-  if (item.kind !== "hls") return null;
+// X gives each encoding a different filename, but keeps the video ID in every CDN path.
+export function xMediaSource(value) {
+  if (typeof value === "string" && !/^https?:\/\/video\.twimg\.com[:/]/i.test(value)) return null;
   let url;
-  try { url = new URL(item.url); } catch { return null; }
+  try { url = value instanceof URL ? value : new URL(value); } catch { return null; }
   if (url.hostname !== "video.twimg.com" || url.port || url.username || url.password || !["https:", "http:"].includes(url.protocol)) return null;
-  const path = /^\/(amplify_video|ext_tw_video)\/(\d+)\/(?:pu\/)?pl\/(.+\.m3u8)$/.exec(url.pathname);
+  const path = /^\/(amplify_video|ext_tw_video)\/(\d+)\/(?:pu\/)?(pl|vid)\/(.+)$/i.exec(url.pathname);
   if (!path) return null;
-  const id = "x-hls/" + path[1] + "/" + path[2];
-  const parts = path[3].split("/");
-  if (parts.length === 1) return {id, master:true, path:url.pathname};
+  const playlist = path[3].toLowerCase() === "pl";
+  const parts = path[4].split("/");
+  if (parts.slice(0, -1).some(part => /^(?:storyboards?|thumbnails?|sprites?|i-?frames?)$/i.test(part))) return {fragment:true};
+  // Even the MP4 named in EXT-X-MAP lives under two timestamps (usually 0/0).
+  if (!playlist && /^(?:[\w.-]+\/)?\d+\/\d+\/(?:\d+x\d+|\d+)\/[^/]+\.(?:mp4|m4[asv])$/i.test(path[4])) return {fragment:true};
+  if (!(playlist ? /\.m3u8$/i : /\.mp4$/i).test(parts.at(-1))) return null;
+  // Keep the existing card ID so selection and open controls survive a newly discovered source.
+  const source = {id:"x-hls/" + path[1].toLowerCase() + "/" + path[2], path:url.pathname, kind:playlist ? "hls" : "file"};
+  if (parts.length === 1) return {...source, master:playlist};
   const size = /^(\d+)x(\d+)$/.exec(parts.at(-2));
-  if (size && (parts.length === 2 || (parts.length === 3 && /^(?:avc1|h264|hvc1|hev1|hevc|vp9|vp09|av1|av01)$/i.test(parts[0])))) {
-    return {id, path:url.pathname, width:Number(size[1]), height:Number(size[2]), codec:parts.at(-3) || ""};
+  if (size) {
+    return {...source, width:Number(size[1]), height:Number(size[2]), codec:parts.at(-3) || ""};
   }
   if (parts.length === 3 && /^(?:mp4a|aac|opus)$/i.test(parts[0]) && /^\d+$/.test(parts[1])) {
-    return {id, path:url.pathname, audio:true, bitrate:Number(parts[1]), codec:parts[0]};
+    return {...source, audio:true, bitrate:Number(parts[1]), codec:parts[0]};
   }
-  return null;
+  // An unlabelled encoding still belongs to this X video, even when its path does not advertise a resolution.
+  return source;
 }
 
 function sourceOrder(a, b) {
   return Number(!!b.master) - Number(!!a.master) || Number(!!a.audio) - Number(!!b.audio)
-    || (b.height || 0) - (a.height || 0) || (b.bitrate || 0) - (a.bitrate || 0);
+    || (b.height || 0) - (a.height || 0) || (b.bitrate || 0) - (a.bitrate || 0)
+    || Number(b.kind === "file") - Number(a.kind === "file");
+}
+
+function sourceFormat(source) {
+  return source.kind === "file" ? {kind:"file", ext:source.audio ? "m4a" : "mp4", mediaType:source.audio ? "audio" : "video"}
+    : {kind:"hls", ext:"m3u8", mediaType:source.audio ? "audio" : "stream"};
 }
 
 // Keep the original catalog and request URLs intact. Old card IDs also resolve after a master appears.
 export function mediaCatalog(rawItems) {
   const groups = new Map();
   for (const item of rawItems) {
-    const source = xPlaylist(item);
-    const id = source?.id || item.id;
+    const source = xMediaSource(item.url);
+    if (source?.fragment) continue;
+    const id = source?.id || item.id || item.url;
     if (!groups.has(id)) groups.set(id, []);
     groups.get(id).push({item, ...source});
   }
@@ -42,10 +56,10 @@ export function mediaCatalog(rawItems) {
       for (const source of members) if (!paths.has(source.path)) paths.set(source.path, source);
       const ordered = [...paths.values()].sort(sourceOrder);
       const primary = ordered[0];
-      const renditions = ordered.filter(source => !source.master).map(({item, path, width, height, audio, bitrate, codec}) => ({
-        id:path, url:item.url, width, height, audio, bitrate, codec
+      const renditions = ordered.filter(source => !source.master).map(({item, path, kind, width, height, audio, bitrate, codec}) => ({
+        id:path, url:item.url, kind, width:width || item.width, height:height || item.height, audio, bitrate, codec
       }));
-      card = {...primary.item, id, hasMaster:!!primary.master, renditions};
+      card = {...primary.item, ...sourceFormat(primary), id, hasMaster:!!primary.master, renditions};
       if (!card.height && primary.height) { card.height = primary.height; card.width = primary.width; }
       for (const key of ["title", "poster", "duration", "captions"]) {
         if (!card[key] || (key === "captions" && !card[key].length)) {
@@ -56,7 +70,7 @@ export function mediaCatalog(rawItems) {
     }
     items.push(card);
     byId.set(id, card);
-    for (const {item} of members) byId.set(item.id, card);
+    for (const {item} of members) byId.set(item.id || item.url, card);
   }
   return {items, byId};
 }
@@ -64,7 +78,8 @@ export function mediaCatalog(rawItems) {
 const observed = "observed/";
 export function renditionChoices(card) {
   return (card.renditions || []).map(r => {
-    const description = r.audio ? ["Audio", r.bitrate ? Math.round(r.bitrate / 1000) + " kbps" : ""] : [r.width + " × " + r.height, r.codec];
+    const size = r.width && r.height ? r.width + " × " + r.height : "Source quality";
+    const description = r.audio ? ["Audio", r.bitrate ? Math.round(r.bitrate / 1000) + " kbps" : ""] : [size, r.codec, r.kind === "file" ? "MP4" : ""];
     return {id:observed + r.id, label:description.filter(Boolean).join(" · ")};
   });
 }
@@ -81,5 +96,15 @@ export function downloadSource(card, options) {
     rendition = video.find(r => r.height <= options.qualityHeight) || video.at(-1);
   }
   if (!rendition) return {item, options:hasMaster && options.choice === "source" ? {...options, choice:"auto"} : options};
-  return {item:{...item, url:rendition.url, width:rendition.width, height:rendition.height}, options:{...options, choice:"auto"}};
+  return {item:{...item, ...sourceFormat(rendition), url:rendition.url, width:rendition.width, height:rendition.height}, options:{...options, choice:"auto"}};
+}
+
+export function previewSources(card) {
+  const sources = [card], seen = new Set([card.url]);
+  for (const rendition of card.renditions || []) {
+    if (rendition.audio || seen.has(rendition.url)) continue;
+    seen.add(rendition.url);
+    sources.push({...sourceFormat(rendition), url:rendition.url});
+  }
+  return sources;
 }

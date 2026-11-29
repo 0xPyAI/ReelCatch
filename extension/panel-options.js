@@ -25,7 +25,7 @@ export function setupDialogs(send, showJobs, openPlayer, notify) {
     const intent = $("intent").value, only = intent === "subtitle", recording = intent === "record";
     const audioOnly = ["m4a","mp3"].includes($("format").value);
     $("label-format").hidden = only;
-    $("label-quality").hidden = only || current.item.kind === "file";
+    $("label-quality").hidden = only || (current.item.kind === "file" && !(current.item.renditions?.length > 1));
     $("label-audio").hidden = only || $("audio-track").options.length < 2 && !current.prefs.audioLanguage;
     $("label-captions").hidden = !only && (recording || audioOnly);
     $("label-caption-format").hidden = !only;

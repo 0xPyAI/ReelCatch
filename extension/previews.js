@@ -1,4 +1,5 @@
 import {attachPreview} from "./preview-source.js";
+import {previewSources} from "./catalog.js";
 
 function waitFor(target, event, signal) {
   signal.throwIfAborted();
@@ -33,8 +34,8 @@ function mediaElement(item, controls = false) {
   return media;
 }
 
-async function makeStill(tile, signal) {
-  const item = tile.item, video = mediaElement(item);
+async function makeStill(tile, item, signal) {
+  const video = mediaElement(item);
   const owner = new AbortController();
   const sourceSignal = AbortSignal.any([signal, owner.signal]);
   if (item.kind === "file") video.preload = "metadata";
@@ -89,7 +90,7 @@ export function createPreviews(getArtwork, notify) {
     const previous = active;
     active = null;
     previous.owner.abort();
-    previous.media.remove();
+    previous.media?.remove();
     controls(previous.tile);
     if (previous.full && playerDialog.open) playerDialog.close();
     schedule(previous.tile);
@@ -101,41 +102,49 @@ export function createPreviews(getArtwork, notify) {
     tile.hasImage = false; tile.tried = false;
   }
 
-  async function play(tile, full = false) {
+  function play(tile, full = false) {
     const toggleOff = active?.tile === tile && active.full === full;
     stop();
     if (toggleOff) return;
     tile.work?.abort();
     releaseStill(tile);
-    const item = tile.item, owner = new AbortController(), media = mediaElement(item, full);
-    const current = {tile, full, owner, media};
+    const owner = new AbortController(), tried = new Set();
+    const current = {tile, full, owner};
     active = current;
     if (full) {
       document.getElementById("preview-title").textContent = tile.title;
-      document.getElementById("preview-player").replaceChildren(media);
       playerDialog.showModal();
-    } else {
-      media.className = "tile-player";
-      tile.button.append(media);
     }
     controls(tile);
-    const failed = () => {
-      if (active !== current) return;
-      stop();
-      notify("Brave couldn’t play this preview.");
-      schedule(tile);
-    };
-    media.addEventListener("error", failed, {signal:owner.signal});
-    media.addEventListener("loadedmetadata", () => tile.quality.noteHeight(item.url, media.videoHeight), {signal:owner.signal});
-    media.addEventListener("ended", () => { if (!full) stop(); }, {signal:owner.signal});
-    const timeout = setTimeout(failed, 18000);
-    owner.signal.addEventListener("abort", () => clearTimeout(timeout), {once:true});
-    try {
-      await attachPreview(media, item, owner.signal);
-      owner.signal.throwIfAborted();
-      await media.play();
-    } catch { failed(); }
-    finally { clearTimeout(timeout); }
+    async function tryNext() {
+      const candidates = previewSources(tile.item).filter(source => !tried.has(source.url));
+      const item = candidates[0];
+      if (!item) { stop(); notify("Brave couldn’t play this preview."); return; }
+      tried.add(item.url);
+      const attempt = new AbortController(), signal = AbortSignal.any([owner.signal, attempt.signal]);
+      const media = mediaElement(item, full);
+      current.media = media;
+      if (full) document.getElementById("preview-player").replaceChildren(media);
+      else { media.className = "tile-player"; tile.button.append(media); }
+      function failed() {
+        if (signal.aborted) return;
+        attempt.abort();
+        media.remove();
+        void tryNext();
+      }
+      media.addEventListener("error", failed, {signal});
+      media.addEventListener("loadedmetadata", () => tile.quality.noteHeight(item.url, media.videoHeight), {signal});
+      media.addEventListener("ended", () => { if (!full) stop(); }, {signal});
+      const timeout = setTimeout(failed, candidates.length > 1 ? 6000 : 18000);
+      signal.addEventListener("abort", () => clearTimeout(timeout), {once:true});
+      try {
+        await attachPreview(media, item, signal);
+        signal.throwIfAborted();
+        await media.play();
+      } catch { failed(); }
+      finally { clearTimeout(timeout); }
+    }
+    return tryNext();
   }
 
   playerDialog.addEventListener("close", () => { if (active?.full && !playerDialog.open) stop(); });
@@ -157,7 +166,13 @@ export function createPreviews(getArtwork, notify) {
     const sources = await getArtwork(tile.item.id).catch(() => []);
     for (const url of sources || []) if (await show(url)) return;
     signal.throwIfAborted();
-    if (tile.item.mediaType !== "audio") await makeStill(tile, signal);
+    if (tile.item.mediaType === "audio") return;
+    const candidates = previewSources(tile.item);
+    for (const item of candidates) {
+      const attempt = candidates.length > 1 ? AbortSignal.any([signal, AbortSignal.timeout(6000)]) : signal;
+      try { await makeStill(tile, item, attempt); } catch { signal.throwIfAborted(); }
+      if (tile.hasImage) return;
+    }
   }
 
   function pump() {

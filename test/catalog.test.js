@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
 import {test} from "node:test";
 import {normalizeSettings} from "../extension/preferences.js";
-import {downloadSource, mediaCatalog, renditionChoices} from "../extension/catalog.js";
+import {downloadSource, mediaCatalog, previewSources, renditionChoices} from "../extension/catalog.js";
+import {classifyMedia, fromResponse} from "../extension/discovery.js";
 import {downloadQuality} from "../extension/quality.js";
 
 const base = "https://video.twimg.com/amplify_video/1234567/pl/";
@@ -9,6 +10,34 @@ const master = {id:"master", kind:"hls", url:base+"playlist.m3u8?tag=29&variant_
 const high = {id:"high", kind:"hls", url:base+"avc1/996x1170/large.m3u8", poster:"https://example.test/cover.jpg"};
 const low = {id:"low", kind:"hls", url:base+"avc1/480x562/small.m3u8?tag=1"};
 const audio = {id:"audio", kind:"hls", url:base+"mp4a/128000/sound.m3u8"};
+const xVideo = "https://video.twimg.com/amplify_video/2127002056393175040/";
+const xMaster = xVideo + "pl/jJiCKhZ6r_GINRVM.m3u8?tag=29&variant_version=1";
+const xVariant = xVideo + "pl/avc1/996x1170/BTQUBEj1ugpZj847.m3u8";
+
+test("X playback requests, complete MP4s and old MIME classifications yield one playable card", () => {
+  const init = xVideo + "vid/avc1/0/0/996x1170/TAv9Pbx3kzKQ5Icu.mp4";
+  const file = xVideo + "vid/avc1/720x844/full.mp4?tag=16";
+  assert.equal(classifyMedia(init), null);
+  assert.equal(fromResponse({url:init, statusCode:206, responseHeaders:[{name:"Content-Type",value:"video/mp4"}]}), null);
+  const items = [init, xVariant, file, xMaster].map((url, i) => ({id:String(i), url, kind:"file", ext:"mp4"}));
+  for (const raw of [items, [...items].reverse()]) {
+    const catalog = mediaCatalog(raw);
+    assert.equal(catalog.items.length, 1);
+    assert.equal(catalog.byId.has("0"), false);
+    const [card] = catalog.items;
+    assert.equal(card.kind, "hls");
+    assert.equal(card.url, xMaster);
+    assert.deepEqual(previewSources(card).map(s => [s.kind, s.url]), [["hls",xMaster],["hls",xVariant],["file",file]]);
+    const selected = downloadSource(card, {choice:renditionChoices(card).find(q => q.label.includes("MP4")).id});
+    assert.equal(selected.item.kind, "file");
+    assert.equal(selected.item.url, file);
+  }
+  const progressiveOnly = mediaCatalog(items.filter(i => i.url === file || i.url === xVariant)).items[0];
+  assert.equal(downloadSource(progressiveOnly, {choice:"auto",qualityHeight:1080}).item.url, file);
+  assert.deepEqual(mediaCatalog([items[0]]).items, []);
+  assert.equal(classifyMedia(init.replace("video.twimg.com","other.example")).kind, "file");
+  assert.equal(mediaCatalog([...items, {id:"other",kind:"hls",url:xMaster.replace("2127002056393175040","2127002056393175041")}]).items.length, 2);
+});
 
 test("one X video keeps a stable card and its master in either discovery order", () => {
   const alone = mediaCatalog([high]).items[0];
@@ -25,8 +54,12 @@ test("one X video keeps a stable card and its master in either discovery order",
   }
   const other = {...master, id:"other", url:master.url.replace("1234567", "1234568"), poster:high.poster};
   const thirdParty = {...high, id:"external", url:high.url.replace("video.twimg.com", "video.twimg.com.example.test")};
-  const unrelated = {...high, id:"storyboard", url:base+"storyboards/996x1170/stills.m3u8"};
-  assert.equal(mediaCatalog([master, high, other, thirdParty, unrelated]).items.length, 4);
+  const storyboard = {...high, id:"storyboard", url:base+"storyboards/996x1170/stills.m3u8"};
+  const alternate = {...high, id:"alternate", url:base+"video/new-profile/variant.m3u8"};
+  const independent = mediaCatalog([master, high, other, thirdParty, storyboard, alternate]);
+  assert.equal(independent.items.length, 3);
+  assert.equal(independent.byId.has(storyboard.id), false);
+  assert.equal(independent.byId.get(alternate.id), independent.byId.get(master.id));
   const legacy = [master, high].map(s => ({...s, url:s.url.replace("amplify_video/1234567/pl", "ext_tw_video/1234567/pu/pl")}));
   assert.equal(mediaCatalog(legacy).items.length, 1);
   assert.equal(mediaCatalog([master, ...legacy]).items.length, 2);
@@ -143,4 +176,17 @@ test("detected sources, selection and pasted batches keep all entries and associ
   assert.equal(batch.length, 1);
   const key = "recipe:" + batch[0];
   assert.equal((await session.get(key))[key].item.url, master.url);
+
+  const [one] = await send({type:"MANUAL", urls:xVariant + "," + xMaster});
+  const recipe = "recipe:" + one;
+  assert.equal((await session.get(recipe))[recipe].item.url, xMaster);
+  assert.deepEqual(await send({type:"MANUAL", urls:xMaster + "\n" + xVariant}), [one]);
+  assert.deepEqual(await send({type:"MANUAL", urls:xVariant}), [one]);
+  const normal = "https://example.test/comma,part.mp4?signature=a,b";
+  const init = xVideo + "vid/avc1/0/0/996x1170/TAv9Pbx3kzKQ5Icu.mp4";
+  const mixed = await send({type:"MANUAL", urls:[xMaster,xVariant,init,normal].join(", ")});
+  assert.equal(mixed.length, 2);
+  assert.equal((await session.get("recipe:" + mixed[1]))["recipe:" + mixed[1]].item.url, normal);
+  const differentOutput = await send({type:"MANUAL", urls:xMaster, options:{format:"mp3"}});
+  assert.notEqual(differentOutput[0], one);
 });

@@ -2,7 +2,7 @@ import { classifyMedia, fromResponse } from "./discovery.js";
 import { downloadPath, hostOf, normalizeOptions, outputDetails, readSettings, siteSettings } from "./preferences.js";
 import { createJobs } from "./jobs.js";
 import { sessionFor } from "./media-request.js";
-import { downloadSource, mediaCatalog, renditionChoices } from "./catalog.js";
+import { downloadSource, mediaCatalog, renditionChoices, xMediaSource } from "./catalog.js";
 
 const httpPages = ["http://*/*", "https://*/*"];
 const panelUrl = chrome.runtime.getURL("panel.html");
@@ -37,10 +37,14 @@ async function readCatalog(id) {
   return (await chrome.storage.session.get(key))[key] || {items: []};
 }
 
+async function updateBadge(id, items) {
+  const count = mediaCatalog(items).items.length;
+  await chrome.action.setBadgeText({tabId: id, text: count ? String(count) : ""}).catch(() => {});
+}
+
 async function storeCatalog(id, state) {
   await chrome.storage.session.set({[catalogKey(id)]: state});
-  const count = mediaCatalog(state.items).items.length;
-  await chrome.action.setBadgeText({tabId: id, text: count ? String(count) : ""}).catch(() => {});
+  await updateBadge(id, state.items);
 }
 
 function captionSources(value) {
@@ -212,8 +216,10 @@ async function pageContext(tabId) {
 async function makeRecipe(card, input, settings, tab, pageText) {
   const site = hostOf(mediaUrl(tab.url)) || hostOf(card.url);
   const prefs = siteSettings(settings, site);
-  const {item, options} = downloadSource(card, normalizeOptions(input, prefs));
-  options.sessionOrigin = sessionFor(tab.url, item.url, prefs.sessionMedia);
+  const requested = normalizeOptions(input, prefs);
+  const selected = downloadSource(card, requested);
+  const item = selected.item;
+  const options = {...selected.options, sessionOrigin:sessionFor(tab.url, item.url, prefs.sessionMedia)};
   if (options.intent === "record" && item.kind !== "hls") throw new Error("Live recording requires an HLS source.");
   let selectedText = "";
   if (!options.name && prefs.selector && tab.id != null && mediaUrl(tab.url) && prefs.template.includes("{selector}")) {
@@ -222,7 +228,14 @@ async function makeRecipe(card, input, settings, tab, pageText) {
   const filename = downloadPath(item, options, prefs, {host: site, pageTitle: tab.title, selectedText});
   const {process} = outputDetails(item, options);
   // Only the session recipe contains the media URL, which can include a signed query.
-  const inputBytes = new TextEncoder().encode(JSON.stringify([item.url, options, filename]));
+  // An X master may arrive after its rendition was queued. Compare the user's requested output across both URLs.
+  let identity = [item.url, options, filename];
+  if (card.renditions) {
+    const destination = {folder:prefs.folder, template:prefs.template, selectedText};
+    if (/\{(?:site|hostname)\}/.test(prefs.template)) destination.site = site;
+    identity = [card.id, requested, options.sessionOrigin, destination];
+  }
+  const inputBytes = new TextEncoder().encode(JSON.stringify(identity));
   const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", inputBytes));
   const sourceKey = Array.from(digest, n => n.toString(16).padStart(2, "0")).join("");
   return {item, options, filename, site, process, sourceKey, sourceTabId: tab.id, pageUrl: mediaUrl(tab.url),
@@ -249,22 +262,30 @@ async function addItems(items, options, tab) {
 }
 
 function manualItems(value, hint) {
-  const urls = [...new Set(String(value || "").split(/\s+/).filter(Boolean))];
+  const urls = [...new Set(String(value || "").split(/,\s*(?=https?:\/\/)|\s+/i).filter(Boolean))];
   if (!urls.length) throw new Error("Enter at least one media URL.");
-  return urls.map((value, i) => {
+  const items = [];
+  for (const [i, value] of urls.entries()) {
     const url = mediaUrl(value);
     if (!url) throw new Error("Link " + (i+1) + " must be an HTTP or HTTPS media URL.");
+    if (xMediaSource(url)?.fragment) continue;
     const mime = hint === "hls" ? "application/vnd.apple.mpegurl" : hint === "dash" ? "application/dash+xml" : "";
     const format = classifyMedia(url, mime);
     if (!format) throw new Error("Could not identify link " + (i+1) + ". Use a direct media URL or choose HLS or DASH.");
-    return {url, ...format};
-  });
+    items.push({id:url, url, ...format});
+  }
+  if (!items.length) throw new Error("These links are stream fragments. Paste the playlist or full video URL.");
+  return mediaCatalog(items).items;
 }
 
 async function fromPanel(message) {
   const {type, tabId, itemId} = message;
   if (type === "LIST") return mediaCatalog((await readCatalog(tabId)).items).items;
-  if (type === "RESCAN_TAB") { await rescan(tabId); return true; }
+  if (type === "RESCAN_TAB") {
+    await rescan(tabId);
+    await inOrder(catalogKey(tabId), async () => updateBadge(tabId, (await readCatalog(tabId)).items));
+    return true;
+  }
   if (type === "PREVIEW_ART") return pageArtwork(tabId, itemId);
   if (type === "JOBS") return jobs.list();
   if (["CANCEL","SHOW","FINISH","PAUSE","RESUME","RETRY","SOURCE_PAGE","DELETE_FILE"].includes(type)) {
@@ -342,7 +363,7 @@ chrome.contextMenus.onClicked.addListener((info, tab) => {
     let item = detected && mediaCatalog(state.items).byId.get(detected.id);
     if (!item && source) {
       const format = classifyMedia(source);
-      if (format) item = {id: crypto.randomUUID(), url: source, ...format};
+      if (format) [item] = mediaCatalog([{id: crypto.randomUUID(), url: source, ...format}]).items;
     }
     if (item) await addItems([item], {}, tab);
     else await chrome.action.openPopup();
