@@ -2,6 +2,7 @@ import { hostOf, normalizeSettings, readSettings, siteSettings } from "./prefere
 import { setupDialogs } from "./panel-options.js";
 import { createPreviews } from "./previews.js";
 import { mediaCatalog } from "./catalog.js";
+import { createQualityLabel } from "./quality.js";
 
 const $ = id => document.getElementById(id);
 const isSide = new URLSearchParams(location.search).get("view") === "side";
@@ -88,24 +89,34 @@ function mediaCard(item) {
   let row = mediaRows.get(item.id);
   if (!row) {
     const article = el("article", "source-card"), body = el("div", "source-info");
-    const preview = previews.create(item, title), image = el("div", "source-image");
+    const qualityText = el("span", "download-quality");
+    qualityText.id = "quality-" + item.id;
+    const image = el("div", "source-image");
     const checkbox = el("input", "pick-source"); checkbox.type = "checkbox";
     checkbox.onchange = () => {
       if (checkbox.checked) selected.add(item.id); else selected.delete(item.id);
       article.classList.toggle("selected", checkbox.checked); updateBatch();
     };
-    image.append(preview.button, checkbox);
     const name = el("h2"), format = el("span", "source-format"), facts = el("span", "source-facts"), meta = el("div", "source-meta");
     meta.append(format, facts);
     const download = button("", "primary quick-save", async () => { await send("SAVE", {itemId: item.id}); show("jobs"); });
-    const more = button("···", "more-source", () => {
+    const more = button("", "more-source", () => {
       previews.stop();
       return dialogs.open(row.item, row.prefs, tab?.title);
     });
+    more.append(qualityText);
+    download.setAttribute("aria-describedby", qualityText.id);
     more.setAttribute("aria-haspopup","dialog");
+    more.title = "Quality and download options";
+    const quality = createQualityLabel(value => {
+      qualityText.textContent = value;
+      more.setAttribute("aria-label", value + " — Quality and download options for " + name.textContent);
+    });
+    const preview = previews.create(item, title, quality);
+    image.append(preview.button, checkbox);
     const actions = el("div", "source-actions"); actions.append(download, more);
     body.append(name, meta, actions); article.append(image, body);
-    row = {article, preview, name, format, facts, checkbox, download, more};
+    row = {article, preview, quality, name, format, facts, checkbox, download};
     mediaRows.set(item.id, row);
   }
   row.item = item;
@@ -114,17 +125,16 @@ function mediaCard(item) {
   row.name.textContent = title; row.name.title = title;
   row.format.textContent = format.toUpperCase();
   const facts = [];
-  if (item.height) facts.push(Math.round(item.height) + "p");
   if (item.bytes) facts.push(readableBytes(item.bytes));
   if (!facts.length || url.hostname !== hostOf(tab?.url)) facts.push(url.hostname);
   row.facts.textContent = facts.join(" · "); row.facts.title = row.facts.textContent;
+  row.quality.update(item, row.prefs, tab?.url);
   row.preview.update(item, title, item.duration ? duration(item.duration) : "");
   row.checkbox.hidden = !selecting; row.checkbox.checked = selected.has(item.id);
   row.checkbox.setAttribute("aria-label", "Select " + title);
   row.article.classList.toggle("selected", row.checkbox.checked);
   const label = row.prefs.format !== "source" ? "Download " + row.prefs.format.toUpperCase() : "Download";
   row.download.textContent = label; row.download.setAttribute("aria-label", label + " — " + title);
-  row.more.title = "Download options and more"; row.more.setAttribute("aria-label", "Options — " + title);
   return row.article;
 }
 

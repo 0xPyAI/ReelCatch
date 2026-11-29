@@ -2,6 +2,7 @@ import {
   BufferSource, Conversion, CustomPathedSource, HLS_FORMATS, Input,
   Mp4OutputFormat, Output, StreamTarget, UrlSource,
 } from "./vendor/mediabunny.mjs";
+import { preferredVideoChoice } from "./preferences.js";
 
 const MAX_PLAYLIST_BYTES = 8 * 1024 * 1024;
 const PARALLEL_REQUESTS = 5;
@@ -213,9 +214,14 @@ function choices(playlist) {
 
 export async function inspectHls(url, signal, fetchMedia) {
   const playlist = await readPlaylist(url, signal, {fetchMedia});
-  return choices(playlist).map(({ id, label, line }) => {
-    if (!line && !playlist.lines.includes("#EXT-X-ENDLIST")) return {id, label, live: true};
-    return {id, label};
+  return choices(playlist).map(({ id, label, line, height, bitrate, fields }) => {
+    const quality = {id, label};
+    if (height > 0) quality.height = height;
+    if (bitrate > 0) quality.bitrate = bitrate;
+    const codecs = fields?.get("CODECS")?.split(",");
+    if (!height && codecs?.every(codec => /^(?:mp4a|aac|ac-3|ec-3|opus|flac|alac)(?:\.|$)/i.test(codec.trim()))) quality.audio = true;
+    if (!line && !playlist.lines.includes("#EXT-X-ENDLIST")) quality.live = true;
+    return quality;
   });
 }
 
@@ -666,11 +672,8 @@ export async function saveHls(url, choiceId, writable, settings = {}) {
     if (!recordLive && settings.waitIfPaused) await whenResumed(settings.waitIfPaused, active);
     const playlist = await readPlaylist(url, active, {fetchMedia: settings.fetchMedia});
     const options = choices(playlist);
-    const known = options.filter(item => item.height);
-    const ceiling = Number(settings.qualityHeight);
-    const automatic = ceiling > 0 && known.length
-      ? known.find(item => item.height <= ceiling) ?? known.at(-1) : options[0];
-    const variant = !choiceId || choiceId === "auto" ? automatic : options.find(item => item.id === choiceId);
+    const variant = !choiceId || choiceId === "auto"
+      ? preferredVideoChoice(options, settings.qualityHeight) : options.find(item => item.id === choiceId);
     if (!variant) throw new Error("This quality is no longer available. Refresh the list of qualities.");
     ({input, recording} = await createInput(playlist, variant, active, settings));
     const video = await input.getPrimaryVideoTrack();

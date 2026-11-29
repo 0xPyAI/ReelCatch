@@ -86,12 +86,26 @@ function sourceFor(value, fetchMedia) {
   });
 }
 
-export async function inspectMediaTracks(source, signal, fetchMedia) {
+async function inspectFile(source, signal, fetchMedia, inspect) {
   signal?.throwIfAborted();
   const input = new Input({ formats: ALL_FORMATS.filter(item => item !== HLS), source: sourceFor(source, fetchMedia) });
   const abort = () => input.dispose();
   signal?.addEventListener("abort", abort, {once: true});
   try {
+    const result = await inspect(input);
+    signal?.throwIfAborted();
+    return result;
+  } catch (error) {
+    signal?.throwIfAborted();
+    throw error;
+  } finally {
+    signal?.removeEventListener("abort", abort);
+    input.dispose();
+  }
+}
+
+export function inspectMediaTracks(source, signal, fetchMedia) {
+  return inspectFile(source, signal, fetchMedia, async input => {
     const result = new Map();
     const names = new Intl.DisplayNames(undefined, {type: "language"});
     for (const track of await input.getAudioTracks()) {
@@ -101,15 +115,22 @@ export async function inspectMediaTracks(source, signal, fetchMedia) {
       const label = name && !/^(soundhandler|audiohandler)$/i.test(name) ? name : names.of(language);
       result.set(language, {language, label: label || language});
     }
-    signal?.throwIfAborted();
     return [...result.values()];
-  } catch (error) {
-    signal?.throwIfAborted();
-    throw error;
-  } finally {
-    signal?.removeEventListener("abort", abort);
-    input.dispose();
-  }
+  });
+}
+
+export function inspectFileQuality(source, signal, fetchMedia) {
+  return inspectFile(source, signal, fetchMedia, async input => {
+    // Some servers ignore byte ranges. Keep an automatic label lookup from reading a whole movie.
+    let bytesRead = 0;
+    input.source.on("read", ({start, end}) => {
+      bytesRead += end - start;
+      if (bytesRead > 2 * 1024 * 1024) input.dispose();
+    });
+    const video = await input.getPrimaryVideoTrack();
+    if (video) return [{id: "source", height: await video.getDisplayHeight()}];
+    return await input.getPrimaryAudioTrack() ? [{id: "source", audio: true}] : [];
+  });
 }
 
 const timestamp = /^(?:(\d{2,}):)?([0-5]\d):([0-5]\d)\.(\d{3})$/;

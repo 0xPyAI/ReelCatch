@@ -34,17 +34,18 @@ function mediaElement(item, controls = false) {
 }
 
 async function makeStill(tile, signal) {
-  const video = mediaElement(tile.item);
+  const item = tile.item, video = mediaElement(item);
   const owner = new AbortController();
   const sourceSignal = AbortSignal.any([signal, owner.signal]);
-  if (tile.item.kind === "file") video.preload = "metadata";
+  if (item.kind === "file") video.preload = "metadata";
   video.className = "preview-probe";
   tile.art.append(video);
   let parked = false;
   const release = () => { owner.abort(); video.remove(); };
   try {
-    await attachPreview(video, tile.item, sourceSignal);
+    await attachPreview(video, item, sourceSignal);
     if (video.readyState < 1) await waitFor(video, "loadedmetadata", sourceSignal);
+    tile.quality.noteHeight(item.url, video.videoHeight);
     if (Number.isFinite(video.duration) && video.duration > 0.3 && (!video.seekable.length || video.seekable.start(0) < 0.1)) {
       video.currentTime = Math.min(1, video.duration / 8);
       if (video.seeking) await waitFor(video, "seeked", sourceSignal);
@@ -106,7 +107,7 @@ export function createPreviews(getArtwork, notify) {
     if (toggleOff) return;
     tile.work?.abort();
     releaseStill(tile);
-    const owner = new AbortController(), media = mediaElement(tile.item, full);
+    const item = tile.item, owner = new AbortController(), media = mediaElement(item, full);
     const current = {tile, full, owner, media};
     active = current;
     if (full) {
@@ -125,11 +126,12 @@ export function createPreviews(getArtwork, notify) {
       schedule(tile);
     };
     media.addEventListener("error", failed, {signal:owner.signal});
+    media.addEventListener("loadedmetadata", () => tile.quality.noteHeight(item.url, media.videoHeight), {signal:owner.signal});
     media.addEventListener("ended", () => { if (!full) stop(); }, {signal:owner.signal});
     const timeout = setTimeout(failed, 18000);
     owner.signal.addEventListener("abort", () => clearTimeout(timeout), {once:true});
     try {
-      await attachPreview(media, tile.item, owner.signal);
+      await attachPreview(media, item, owner.signal);
       owner.signal.throwIfAborted();
       await media.play();
     } catch { failed(); }
@@ -183,11 +185,12 @@ export function createPreviews(getArtwork, notify) {
       const tile = tiles.get(entry.target);
       if (!tile) continue;
       tile.visible = entry.isIntersecting;
+      tile.quality.setVisible(tile.visible);
       if (tile.visible) schedule(tile);
       else { waiting.delete(tile); tile.work?.abort(); releaseStill(tile); if (active?.tile === tile && !active.full) stop(); }
     }
   });
-  function create(item, title) {
+  function create(item, title, quality) {
     const button = document.createElement("button"), art = document.createElement("span");
     button.type = "button"; button.className = "preview-tile";
     art.className = "tile-art";
@@ -195,7 +198,7 @@ export function createPreviews(getArtwork, notify) {
     glyph.className = "play-mark"; glyph.setAttribute("aria-hidden", "true");
     duration.className = "tile-duration"; duration.setAttribute("aria-hidden", "true");
     button.append(art, glyph, duration);
-    const tile = {button, art, item, title};
+    const tile = {button, art, item, title, quality};
     tiles.set(button, tile); observer.observe(button);
     button.onclick = () => play(tile);
     return {
@@ -211,12 +214,12 @@ export function createPreviews(getArtwork, notify) {
       },
       destroy() {
         observer.unobserve(button); waiting.delete(tile); tiles.delete(button);
-        tile.visible = false; tile.work?.abort(); releaseStill(tile);
+        tile.visible = false; quality.setVisible(false); tile.work?.abort(); releaseStill(tile);
         if (active?.tile === tile) stop();
       }
     };
   }
   document.addEventListener("visibilitychange", () => { if (document.hidden) stop(); });
-  window.addEventListener("pagehide", () => { stop(); for (const tile of tiles.values()) { tile.visible = false; tile.work?.abort(); releaseStill(tile); } });
+  window.addEventListener("pagehide", () => { stop(); for (const tile of tiles.values()) { tile.visible = false; tile.quality.setVisible(false); tile.work?.abort(); releaseStill(tile); } });
   return {create, stop};
 }

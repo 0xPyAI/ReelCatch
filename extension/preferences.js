@@ -63,6 +63,13 @@ export function siteSettings(settings, host) {
     selector: rule.selector, sessionMedia: rule.sessionMedia, format: rule.format || settings.format, qualityHeight: rule.qualityHeight ?? settings.qualityHeight};
 }
 
+// Manifest readers order video choices by descending height, then bitrate.
+export function preferredVideoChoice(choices, ceiling) {
+  if (!(ceiling > 0)) return choices[0];
+  const measured = choices.filter(choice => choice.height > 0);
+  return measured.find(choice => choice.height <= ceiling) || measured.at(-1) || choices[0];
+}
+
 export function normalizeOptions(input = {}, settings = defaults) {
   const intent = enumValue(input.intent, ["download", "record", "subtitle"], "download");
   const start = Number(input.start || 0), end = Number(input.end || 0), maxDuration = Number(input.maxDuration || 0);

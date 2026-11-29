@@ -3,6 +3,7 @@ import {
   Input, MP4, Mp4OutputFormat, Output, StreamTarget,
 } from './vendor/mediabunny.mjs';
 import { isoLanguage, languagePreferences, languageRank, preferredAudioTrack } from './export-media.js';
+import { preferredVideoChoice } from './preferences.js';
 
 const MAX_MANIFEST_BYTES = 2 * 1024 * 1024;
 const MAX_SEGMENTS = 30000;
@@ -142,7 +143,7 @@ export async function inspectDash(url, signal, fetchMedia) {
     const quality = kind === 'audio' ? 'Audio' : height > 0 ? height + 'p' : 'Video';
     const codec = codecs.split(/[.,]/)[0];
     const bitrate = bandwidth > 0 ? Math.round(bandwidth / 1000) + ' kb/s' : '';
-    return { id, label: [quality, codec, bitrate].filter(Boolean).join(' · ') };
+    return { id, label: [quality, codec, bitrate].filter(Boolean).join(' · '), height, bitrate: bandwidth, audio: kind === 'audio' };
   });
 }
 
@@ -163,10 +164,9 @@ export async function inspectDashTracks(url, signal, fetchMedia) {
 
 function automaticChoice(choices, height, preferences) {
   if (choices[0].kind === 'audio') return preferredRepresentation(choices, preferences);
-  if (!(height > 0)) return choices[0];
-  const measured = choices.filter(track => track.height > 0);
-  return measured.find(track => track.height <= height) ||
-    measured.find(track => track.height === measured.at(-1)?.height) || choices[0];
+  const preferred = preferredVideoChoice(choices, height);
+  // Keep the highest DASH bitrate at the selected resolution, including the lowest-height fallback.
+  return choices.find(track => track.height === preferred.height) || preferred;
 }
 
 function preferredRepresentation(audio, preferences) {

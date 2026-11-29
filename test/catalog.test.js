@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import {test} from "node:test";
 import {normalizeSettings} from "../extension/preferences.js";
 import {downloadSource, mediaCatalog, renditionChoices} from "../extension/catalog.js";
+import {downloadQuality} from "../extension/quality.js";
 
 const base = "https://video.twimg.com/amplify_video/1234567/pl/";
 const master = {id:"master", kind:"hls", url:base+"playlist.m3u8?tag=29&variant_version=1"};
@@ -46,6 +47,25 @@ test("X renditions remain selectable without a master and retain current URL par
   const [withMaster] = mediaCatalog([master, updated, high]).items;
   assert.equal(downloadSource(withMaster, {choice:choices[1].id}).item.url, updated.url);
   assert.throws(() => downloadSource(card,{choice:"observed/missing"}), /quality has changed/);
+});
+
+test("download labels follow the chosen rendition and only use preview dimensions for fixed media", () => {
+  const prefs = {format:"source", qualityHeight:720};
+  const [adaptive] = mediaCatalog([{...master, height:360}, high, low]).items;
+  const [observed] = mediaCatalog([high, low, audio]).items;
+  const choices = [{height:1080}, {height:540}];
+  assert.equal(downloadQuality(adaptive, prefs, undefined, 360), "");
+  assert.equal(downloadQuality(adaptive, prefs, choices, 360), "540p");
+  assert.equal(downloadQuality(adaptive, {...prefs, qualityHeight:0}, choices), "1080p");
+  assert.equal(downloadQuality(adaptive, {...prefs, qualityHeight:360}, choices), "540p");
+  assert.equal(downloadQuality(observed, prefs), "562p");
+  assert.equal(downloadQuality(observed, {...prefs, format:"m4a"}), "Audio");
+  const fixed = {kind:"hls"};
+  assert.equal(downloadQuality(fixed, prefs, [{id:"source"}], 1080), "1080p");
+  assert.equal(downloadQuality(fixed, prefs, [{id:"source"}]), "Original");
+  assert.equal(downloadQuality({kind:"dash"}, prefs, [{audio:true}]), "Audio");
+  assert.equal(downloadQuality({kind:"hls"}, prefs, [{bitrate:1500000}], 360), "1.5 Mbps");
+  assert.equal(downloadQuality({kind:"file", height:1080}, prefs), "1080p");
 });
 
 function storage() {
