@@ -1,13 +1,16 @@
 {
   "name": "reelcatch-for-brave",
-  "version": "1.1.0",
+  "version": "2.0.0",
   "private": true,
   "type": "module",
   "scripts": {
-    "vendor": "node scripts/vendor.mjs",
+    "vendor": "node scripts/vendor.mjs && node scripts/vendor-codecs.mjs",
     "test": "node --test"
   },
   "devDependencies": {
+    "@mediabunny/aac-encoder": "1.66.5",
+    "@mediabunny/mp3-encoder": "1.66.5",
+    "@xmldom/xmldom": "0.9.12",
     "mediabunny": "1.66.5"
   }
 }

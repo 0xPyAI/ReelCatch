@@ -7,7 +7,11 @@ const MAX_PLAYLIST_BYTES = 8 * 1024 * 1024;
 const PARALLEL_REQUESTS = 5;
 const MAX_BUFFERED_SEGMENT = 4 * 1024 * 1024;
 const drmMessage = "This HLS stream declares DRM protection. DRM-protected streams cannot be saved.";
-const liveMessage = "This HLS stream is live or unfinished. Try again after the broadcast ends.";
+const liveMessage = "This HLS stream is live. Choose Record live to capture the broadcast.";
+
+function anonymousFetch(url, init) {
+  return fetch(url, {...init, credentials: "omit"});
+}
 
 function httpUrl(value, base) {
   const url = new URL(value, base);
@@ -62,12 +66,12 @@ function playbackKeyTag(line, base, keyUrls) {
   return `#EXT-X-KEY:METHOD=AES-128,URI="${url}"${iv ? ",IV=" + iv : ""}`;
 }
 
-async function readPlaybackKey(url, signal) {
+async function readPlaybackKey(url, signal, fetchMedia = anonymousFetch) {
   const timeout = AbortSignal.timeout(30000);
   let response;
   try {
-    response = await fetch(url, {
-      credentials: "omit", cache: "no-store", referrerPolicy: "no-referrer",
+    response = await fetchMedia(url, {
+      cache: "no-store", referrerPolicy: "no-referrer",
       signal: AbortSignal.any([signal, timeout]),
     });
   } catch {
@@ -104,7 +108,9 @@ async function readPlaybackKey(url, signal) {
 async function playlistText(response) {
   if (!response.ok || !response.body) {
     await response.body?.cancel();
-    throw new Error(`The site returned HTTP ${response.status} for the HLS playlist.`);
+    const error = new Error(`The site returned HTTP ${response.status} for the HLS playlist.`);
+    error.transient = [408, 500, 502, 503, 504].includes(response.status);
+    throw error;
   }
   const reader = response.body.getReader();
   const decoder = new TextDecoder();
@@ -128,10 +134,10 @@ async function playlistText(response) {
   }
 }
 
-async function readPlaylist(url, signal, inherited = new Map()) {
+async function readPlaylist(url, signal, {inherited = new Map(), cache = "default", fetchMedia = anonymousFetch} = {}) {
   const timeout = AbortSignal.timeout(30000);
-  const response = await fetch(httpUrl(url), {
-    credentials: "omit",
+  const response = await fetchMedia(httpUrl(url), {
+    cache,
     signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
   });
   const finalUrl = httpUrl(response.url);
@@ -172,11 +178,11 @@ async function readPlaylist(url, signal, inherited = new Map()) {
   return { url: finalUrl, lines, definitions, keyUrls };
 }
 
-function assertMediaPlaylist({ lines }) {
+function assertMediaPlaylist({ lines }, allowLive = false) {
   if (!lines.some(line => line.startsWith("#EXTINF:"))) {
     throw new Error("The HLS playlist contains no complete media segments.");
   }
-  if (!lines.includes("#EXT-X-ENDLIST")) throw new Error(liveMessage);
+  if (!allowLive && !lines.includes("#EXT-X-ENDLIST")) throw new Error(liveMessage);
   if (lines.includes("#EXT-X-I-FRAMES-ONLY")) {
     throw new Error("This HLS playlist contains only preview frames.");
   }
@@ -201,12 +207,30 @@ function choices(playlist) {
     });
   }
   if (variants.length) return variants.sort((a, b) => b.height - a.height || b.bitrate - a.bitrate);
-  assertMediaPlaylist(playlist);
+  assertMediaPlaylist(playlist, true);
   return [{ id: "source", label: "Source quality", url: playlist.url }];
 }
 
-export async function inspectHls(url, signal) {
-  return choices(await readPlaylist(url, signal)).map(({ id, label }) => ({ id, label }));
+export async function inspectHls(url, signal, fetchMedia) {
+  const playlist = await readPlaylist(url, signal, {fetchMedia});
+  return choices(playlist).map(({ id, label, line }) => {
+    if (!line && !playlist.lines.includes("#EXT-X-ENDLIST")) return {id, label, live: true};
+    return {id, label};
+  });
+}
+
+export async function inspectHlsTracks(url, signal, fetchMedia) {
+  const playlist = await readPlaylist(url, signal, {fetchMedia});
+  const languages = new Map();
+  for (const line of playlist.lines) {
+    if (!line.startsWith("#EXT-X-MEDIA:")) continue;
+    const fields = attributes(line);
+    const language = fields.get("LANGUAGE")?.trim();
+    if (fields.get("TYPE") === "AUDIO" && language && !languages.has(language.toLowerCase())) {
+      languages.set(language.toLowerCase(), {language, label: fields.get("NAME") || language});
+    }
+  }
+  return [...languages.values()];
 }
 
 function replaceUri(line, value) {
@@ -288,8 +312,8 @@ function requestSlots() {
   };
 }
 
-async function mediaResponse(url, init, allow416 = false) {
-  const response = await fetch(url, {...init, credentials: "omit"});
+async function mediaResponse(url, init, fetchMedia, allow416 = false) {
+  const response = await fetchMedia(url, init);
   if (response.ok || (allow416 && response.status === 416)) return response;
   await response.body?.cancel();
   const error = new Error(`The site returned HTTP ${response.status} for an HLS segment.`);
@@ -312,7 +336,22 @@ async function withMediaRetry(signal, run) {
   }
 }
 
-function segmentDownloads(resources, signal, onActivity) {
+async function whenResumed(waitIfPaused, signal) {
+  signal.throwIfAborted();
+  const gate = waitIfPaused();
+  if (!gate) return;
+  let interrupted;
+  const cancelled = new Promise((_, reject) => {
+    interrupted = () => reject(signal.reason);
+    signal.addEventListener("abort", interrupted, {once: true});
+    if (signal.aborted) interrupted();
+  });
+  try { await Promise.race([gate, cancelled]); }
+  finally { signal.removeEventListener("abort", interrupted); }
+  signal.throwIfAborted();
+}
+
+function segmentDownloads(resources, signal, onActivity, {waitIfPaused, fetchMedia = anonymousFetch} = {}) {
   let completed = 0, bytes = 0;
   const jobs = new Map();
   const acquire = requestSlots();
@@ -330,7 +369,7 @@ function segmentDownloads(resources, signal, onActivity) {
   report();
 
   async function bufferSegment(resource, active, touch) {
-    const response = await mediaResponse(resource.url, {signal: active});
+    const response = await mediaResponse(resource.url, {signal: active}, fetchMedia);
     touch();
     const promised = response.headers.has("Content-Encoding") ? NaN : Number(response.headers.get("Content-Length") ?? NaN);
     const range = /^bytes 0-(\d+)\/(\d+)$/.exec(response.headers.get("Content-Range") ?? "");
@@ -413,7 +452,10 @@ function segmentDownloads(resources, signal, onActivity) {
         let released = false;
         const free = () => { if (!released) { released = true; release(); } };
         try {
-          const response = await withMediaRetry(active, () => mediaResponse(request, {...init, signal: active}, true));
+          const response = await withMediaRetry(active, async () => {
+            if (waitIfPaused) await whenResumed(waitIfPaused, active);
+            return mediaResponse(request, {...init, signal: active}, fetchMedia, true);
+          });
           if (!response.body || !response.ok) { free(); return response; }
           const range = /^bytes (\d+)-\d+\/(\d+|\*)$/.exec(response.headers.get("Content-Range") ?? "");
           const requested = /^bytes=(\d+)-/.exec(new Headers(init.headers).get("Range") ?? "");
@@ -426,6 +468,7 @@ function segmentDownloads(resources, signal, onActivity) {
           const body = new ReadableStream({
             async pull(controller) {
               try {
+                if (waitIfPaused) await whenResumed(waitIfPaused, active);
                 const {value, done} = await reader.read();
                 if (done) {
                   if (response.status === 200 && size === null) cover(0, pos, pos);
@@ -455,6 +498,7 @@ function segmentDownloads(resources, signal, onActivity) {
       const release = await acquire(job, active);
       try {
         return await withMediaRetry(active, async () => {
+          if (waitIfPaused) await whenResumed(waitIfPaused, active);
           const idle = new AbortController();
           let timer;
           const touch = () => {
@@ -477,6 +521,7 @@ function segmentDownloads(resources, signal, onActivity) {
 
   return async resource => {
     signal.throwIfAborted();
+    if (waitIfPaused) await whenResumed(waitIfPaused, signal);
     const job = jobs.get(resource) ?? (resource.streaming || resource.ranged ? null : queue(resource, true));
     if (job) job.required = true;
     const segment = resource.segments[0];
@@ -503,27 +548,58 @@ function segmentDownloads(resources, signal, onActivity) {
   };
 }
 
-function preferredRendition(playlist, variant, type) {
+function matchLanguage(items, languageOf, preferences) {
+  if (typeof preferences !== "string" || !preferences.trim()) return null;
+  const normalize = value => {
+    if (!value) return "";
+    try { return new Intl.Locale(value.trim()).baseName.toLowerCase(); }
+    catch { return value.trim().toLowerCase(); }
+  };
+  const tagged = items.map(item => ({item, language: normalize(languageOf(item))}));
+  for (const requested of preferences.split(",").map(normalize).filter(Boolean)) {
+    const exact = tagged.find(option => option.language === requested);
+    const primary = requested.split("-")[0];
+    const match = exact ?? tagged.find(option => option.language.split("-")[0] === primary);
+    if (match) return match.item;
+  }
+  return null;
+}
+
+function preferredRendition(playlist, variant, type, audioLanguage) {
   const group = variant.fields.get(type);
   if (!group) return null;
   const renditions = playlist.lines.filter(line => line.startsWith("#EXT-X-MEDIA:"))
     .map(line => ({ line, fields: attributes(line) }))
     .filter(({ fields }) => fields.get("TYPE") === type && fields.get("GROUP-ID") === group);
   if (!renditions.length) throw new Error(`The HLS ${type.toLowerCase()} rendition is missing.`);
-  return renditions.find(r => r.fields.get("DEFAULT") === "YES")
-    ?? renditions.find(r => r.fields.get("AUTOSELECT") === "YES") ?? renditions[0];
+  const priority = r => r.fields.get("DEFAULT") === "YES" ? 2 : r.fields.get("AUTOSELECT") === "YES" ? 1 : 0;
+  renditions.sort((a,b) => priority(b) - priority(a));
+  return (type === "AUDIO" && matchLanguage(renditions, r => r.fields.get("LANGUAGE"), audioLanguage)) || renditions[0];
 }
 
-async function createInput(playlist, variant, signal, onActivity) {
+async function audioForInput(input, video, preference) {
+  if (typeof preference === "string" && preference.trim()) {
+    const tracks = video ? await video.getPairableAudioTracks() : await input.getAudioTracks();
+    if (tracks.length === 1) return tracks[0];
+    const tagged = await Promise.all(tracks.map(async track => ({track, language: await track.getLanguageCode()})));
+    const selected = matchLanguage(tagged, item => item.language, preference);
+    if (selected) return selected.track;
+  }
+  return video ? video.getPrimaryPairableAudioTrack() : input.getPrimaryAudioTrack();
+}
+
+async function createInput(playlist, variant, signal, settings) {
   const buffers = new Map();
   const resources = new Map();
   const keyUrls = new Set();
   const encode = text => new TextEncoder().encode(text + "\n");
+  const media = new Map();
+  let master;
   if (variant.line) {
     const rootLines = ["#EXTM3U"];
     const children = new Set([variant.url]);
     for (const type of ["AUDIO", "VIDEO"]) {
-      const rendition = preferredRendition(playlist, variant, type);
+      const rendition = preferredRendition(playlist, variant, type, settings.audioLanguage);
       if (!rendition) continue;
       const path = rendition.fields.get("URI");
       if (path) {
@@ -534,61 +610,80 @@ async function createInput(playlist, variant, signal, onActivity) {
         rootLines.push(rendition.line);
       }
     }
-    await Promise.all(Array.from(children, async url => {
-      const child = await readPlaylist(url, signal, playlist.definitions);
-      buffers.set(url, encode(prepareSegments(child, resources, keyUrls)));
-    }));
+    const snapshots = await Promise.all(Array.from(children, async url =>
+      [url, await readPlaylist(url, signal, {inherited: playlist.definitions, fetchMedia: settings.fetchMedia})]));
+    for (const [url, child] of snapshots) media.set(url, child);
     rootLines.push(variant.line, variant.url);
-    buffers.set(playlist.url, encode(rootLines.join("\n")));
+    master = encode(rootLines.join("\n"));
   } else {
-    buffers.set(playlist.url, encode(prepareSegments(playlist, resources, keyUrls)));
+    media.set(playlist.url, playlist);
   }
+  if (settings.recordLive) {
+    if ([...media.values()].every(doc => doc.lines.includes("#EXT-X-ENDLIST"))) {
+      throw new Error("This HLS video is already complete. Choose Download to save it.");
+    }
+    const {createLiveInput} = await import("./live-hls.js");
+    return createLiveInput(playlist, media, master, signal, settings);
+  }
+  for (const [url, doc] of media) buffers.set(url, encode(prepareSegments(doc, resources, keyUrls)));
+  if (master) buffers.set(playlist.url, master);
 
   // Only prechecked playlists and their declared media and identity keys
   // reach the demuxer. Keys use a separate, size-limited, uncached HTTP read.
-  const download = segmentDownloads(resources, signal, onActivity);
-  const source = new CustomPathedSource(playlist.url, ({ path }) => {
+  const download = segmentDownloads(resources, signal, settings.onActivity, settings);
+  const source = new CustomPathedSource(playlist.url, async ({ path }) => {
     signal.throwIfAborted();
     const url = httpUrl(path);
     if (keyUrls.has(url)) {
       if (buffers.has(url) || resources.has(url)) throw new Error("The playlist uses one URL for both media and a key.");
-      return readPlaybackKey(url, signal);
+      if (settings.waitIfPaused) await whenResumed(settings.waitIfPaused, signal);
+      return readPlaybackKey(url, signal, settings.fetchMedia);
     }
     if (buffers.has(url)) return new BufferSource(buffers.get(url));
     const resource = resources.get(url);
     if (!resource) throw new Error("The HLS playlist requested an undeclared resource.");
     return download(resource);
   });
-  return new Input({
+  const input = new Input({
     source, formats: HLS_FORMATS,
     formatOptions: {
       hls: { offsetTimestampsByDateTime: false },
       isobmff: { resolveKeyId: () => { throw new Error(drmMessage); } },
     },
   });
+  return {input};
 }
 
-export async function saveHls(url, choiceId, writable, { signal, onProgress, onActivity } = {}) {
+export async function saveHls(url, choiceId, writable, settings = {}) {
+  const {signal, onProgress, recordLive, maxDuration} = settings;
   const controller = new AbortController();
   const active = signal ? AbortSignal.any([controller.signal, signal]) : controller.signal;
   let input;
   let conversion;
   let output;
+  let recording;
   try {
-    const playlist = await readPlaylist(url, active);
+    if (!recordLive && settings.waitIfPaused) await whenResumed(settings.waitIfPaused, active);
+    const playlist = await readPlaylist(url, active, {fetchMedia: settings.fetchMedia});
     const options = choices(playlist);
-    const variant = !choiceId || choiceId === "auto" ? options[0] : options.find(item => item.id === choiceId);
+    const known = options.filter(item => item.height);
+    const ceiling = Number(settings.qualityHeight);
+    const automatic = ceiling > 0 && known.length
+      ? known.find(item => item.height <= ceiling) ?? known.at(-1) : options[0];
+    const variant = !choiceId || choiceId === "auto" ? automatic : options.find(item => item.id === choiceId);
     if (!variant) throw new Error("This quality is no longer available. Refresh the list of qualities.");
-    input = await createInput(playlist, variant, active, onActivity);
+    ({input, recording} = await createInput(playlist, variant, active, settings));
     const video = await input.getPrimaryVideoTrack();
-    const audio = video ? await video.getPrimaryPairableAudioTrack() : await input.getPrimaryAudioTrack();
+    const audio = await audioForInput(input, video, settings.audioLanguage);
     if (!video && !audio) throw new Error("The HLS playlist contains no supported video or audio.");
     output = new Output({
       format: new Mp4OutputFormat({ fastStart: false }),
       target: new StreamTarget(writable, { chunked: true, chunkSize: 1024 * 1024 }),
     });
+    const timed = recordLive && Number.isFinite(maxDuration) && maxDuration > 0;
     conversion = await Conversion.init({
-      input, output, tracks: "all", copy: { mode: "forced" }, showWarnings: false,
+      input, output, tracks: "all", copy: {mode: "forced", boundaryPolicy: timed ? "shrink" : "expand"}, showWarnings: false,
+      ...(timed ? {trim: {end: maxDuration}} : {}),
       video: track => ({ discard: track !== video }),
       audio: track => ({ discard: track !== audio }),
     });
@@ -599,13 +694,15 @@ export async function saveHls(url, choiceId, writable, { signal, onProgress, onA
     const cancel = () => { void conversion.cancel().catch(() => {}); };
     active.addEventListener("abort", cancel, { once: true });
     try {
-      conversion.onProgress = onProgress;
+      if (!recordLive) conversion.onProgress = onProgress;
       await conversion.execute();
       active.throwIfAborted();
+      recording?.finish();
     } finally {
       active.removeEventListener("abort", cancel);
     }
   } finally {
+    recording?.dispose();
     controller.abort();
     input?.dispose();
     if (output && output.state !== "finalized" && output.state !== "canceled") {
@@ -613,3 +710,7 @@ export async function saveHls(url, choiceId, writable, { signal, onProgress, onA
     }
   }
 }
+
+// Shared by the live recorder. All playlist URLs, key tags, and key responses
+// pass the same validation as their on-demand counterparts.
+export {attributes, httpUrl, readPlaylist, readPlaybackKey, segmentDownloads, withMediaRetry, drmMessage};

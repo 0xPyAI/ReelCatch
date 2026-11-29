@@ -1,0 +1,11 @@
+@mediabunny/mp3-encoder 1.66.5 (MPL-2.0)
+The package source is available at https://registry.npmjs.org/@mediabunny/mp3-encoder/-/mp3-encoder-1.66.5.tgz
+The module uses a local import of mediabunny.mjs. The worker is the upstream distribution.
+Includes LAME (LGPL). https://lame.sourceforge.io/
+License texts, native source references and rebuild instructions are in mp3-encoder-licenses/.
+
+@mediabunny/aac-encoder 1.66.5 (MPL-2.0)
+The package source is available at https://registry.npmjs.org/@mediabunny/aac-encoder/-/aac-encoder-1.66.5.tgz
+The module uses a local import of mediabunny.mjs. The worker is the upstream distribution.
+Includes FFmpeg's AAC encoder (LGPL). https://ffmpeg.org/
+License texts, native source references and rebuild instructions are in aac-encoder-licenses/.

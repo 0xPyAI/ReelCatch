@@ -74,7 +74,7 @@ export function classifyMedia(value, mime = '') {
 
 export function safeFilename(title, ext) {
   const requested = typeof ext === 'string' ? ext.toLowerCase() : '';
-  const suffix = format(requested) ? requested : 'mp4';
+  const suffix = format(requested) || ['vtt', 'srt'].includes(requested) ? requested : 'mp4';
   let stem = String(title || '').normalize('NFC').replace(/[<>:"/\\|?*\u0000-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069]+/g, ' ');
   stem = stem.trim().replace(/[. ]+$/g, '');
   if (stem.toLowerCase().endsWith('.' + suffix) || format(extensionOf(stem))) stem = stem.slice(0, stem.lastIndexOf('.'));

@@ -1,0 +1,144 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { setTimeout as delay } from "node:timers/promises";
+import { createJobs } from "../extension/jobs.js";
+import { downloadPath, folderPath, normalizeOptions, normalizeSettings, outputDetails, siteSettings } from "../extension/preferences.js";
+import { mediaRequest, sessionFor } from "../extension/media-request.js";
+
+function store() {
+  const data = {};
+  return {data, async get(keys) {
+    const entries = (Array.isArray(keys) ? keys : [keys]).filter(k => Object.hasOwn(data,k)).map(k => [k, data[k]]);
+    return structuredClone(Object.fromEntries(entries));
+  }, async set(vals) { Object.assign(data,structuredClone(vals)); }, async remove(keys) { for (const k of [].concat(keys)) delete data[k]; }};
+}
+
+test("FIFO queue preserves media while paused, survives worker recreation and keeps source URLs session-only", async t => {
+  const local = store(), session = store(), browser = new Map(), starts = [], engineCommands = [], live = new Set();
+  const root = "chrome-extension://example/";
+  globalThis.chrome = {storage:{local,session},runtime:{getURL:s=>root+s,getContexts:async()=>[{}]}, downloads:{
+    async download({url}) { starts.push(url); const id = starts.length; browser.set(id,{id, state:"in_progress",paused:false}); return id; },
+    async search({id}) { return browser.has(id) ? [browser.get(id)] : []; },
+    async pause(id) { browser.get(id).paused = true; }, async resume(id) { browser.get(id).paused = false; },
+    async cancel(id) { Object.assign(browser.get(id),{state:"interrupted",error:"USER_CANCELED"}); }
+  }};
+  t.after(() => { delete globalThis.chrome; });
+  await local.set({preferences:{maxConcurrent:1}});
+  const engine = async m => {
+    engineCommands.push(m.action);
+    if (m.action === "active") return [...live];
+    if (m.action === "start") live.add(m.id);
+    if (m.action === "cancel") live.delete(m.id);
+  };
+  let manager = createJobs(engine,async id => live.delete(id));
+  const recipe = (name, process = false) => ({item:{url:"https://example.test/"+name+"?signed=temporary",kind:process?"hls":"file"},
+    options:normalizeOptions({}),process,sourceKey:name,site:"example.test",filename:name+".mp4",sessionOnly:false});
+  const [a,b,c] = await manager.add([recipe("one",true),recipe("two"),recipe("three")]);
+  async function until(fn) {
+    for (let i=0;i<100;i++) { const list=await manager.list(); if (fn(list)) return list; await delay(4); }
+    assert.fail("Queue did not reach the expected state.");
+  }
+  const status = (id,s) => list => list.some(j => j.id === id && j.status === s);
+  await until(status(a,"preparing"));
+  await manager.fromEngine({type:"STREAM_PROGRESS",id:a,value:0.2,activity:{phase:"fetching",completed:2,total:10}});
+  await manager.control("PAUSE",a);
+  await until(status(b,"saving"));
+  await manager.control("RESUME",a);
+  await until(status(a,"queued"));
+  await manager.nativeChanged({id:1,paused:{current:false}});
+  Object.assign(browser.get(1),{state:"complete"});
+  await manager.nativeChanged({id:1,state:{current:"complete"}});
+  await until(status(a,"preparing"));
+  assert.ok(engineCommands.includes("resume"));
+  assert.equal(engineCommands.filter(s=>s==="start").length,1);
+  manager = createJobs(engine,async id => live.delete(id));
+  await manager.recover();
+  await manager.fromEngine({type:"STREAM_READY",id:a,url:"blob:"+root+"file"});
+  await until(status(a,"saving"));
+  Object.assign(browser.get(2),{state:"complete"}); await manager.nativeChanged({id:2,state:{current:"complete"}});
+  await until(status(c,"saving"));
+  await manager.control("CANCEL",c); await until(status(c,"canceled"));
+  const [again] = await manager.control("RETRY",c);
+  await until(status(again,"saving"));
+  assert.equal(starts.filter(s=>s.includes("/three?")).length,2);
+  assert.doesNotMatch(JSON.stringify(local.data),/signed=temporary/);
+  await manager.clear();
+  assert.deepEqual((await manager.list()).map(j=>j.id),[again]);
+  await manager.forgetHistory();
+  assert.equal(local.data.jobs.length,0);
+  assert.equal(session.data.ephemeralJobs.length,1);
+  await manager.control("CANCEL",again);
+  await manager.clear(); await manager.pump();
+});
+
+test("private and regular queues isolate identical links and a paused native download resumes after the source session ends", async t => {
+  const local = store(), session = store(), native = new Map();
+  globalThis.chrome = {storage: {local, session}, runtime: {getContexts: async () => []}, downloads: {
+    async download() {
+      const id = native.size + 1;
+      native.set(id, {id, state: "in_progress", paused: false});
+      return id;
+    },
+    async search({id}) { return native.has(id) ? [native.get(id)] : []; },
+    async pause(id) { native.get(id).paused = true; },
+    async resume(id) { native.get(id).paused = false; }
+  }};
+  t.after(() => { delete globalThis.chrome; });
+  const engine = async () => [], release = async () => {};
+  let regular = createJobs(engine, release);
+  const privateWindow = createJobs(engine, release, true);
+  const recipe = {item: {url: "https://example.test/both.mp4", kind: "file"}, filename: "both.mp4",
+    sourceKey: "same-source-and-options", options: normalizeOptions({}), site: "example.test", process: false, sessionOnly: false};
+  const [[regularId], [privateId]] = await Promise.all([regular.add([recipe]), privateWindow.add([recipe])]);
+  assert.notEqual(regularId, privateId);
+  async function savedToBrowser(manager) {
+    for (let i = 0; i < 100; i++) {
+      const [job] = await manager.list();
+      if (job?.status === "saving" && job.downloadId != null && !native.get(job.downloadId).paused) return job;
+      await delay(4);
+    }
+    assert.fail("Browser did not start the transfer.");
+  }
+  const [visible, hidden] = await Promise.all([savedToBrowser(regular), savedToBrowser(privateWindow)]);
+  assert.equal(visible.id, regularId); assert.equal(hidden.id, privateId);
+  assert.deepEqual(local.data.jobs.map(j => j.id), [regularId]);
+  assert.deepEqual(session.data.privateJobs.map(j => j.id), [privateId]);
+  await assert.rejects(regular.control("PAUSE", privateId), /left the list/);
+  await regular.control("PAUSE", regularId);
+  await session.remove("recipe:" + regularId);
+  regular = createJobs(engine, release);
+  await regular.recover();
+  assert.equal((await regular.list())[0].status, "paused");
+  await regular.control("RESUME", regularId);
+  assert.equal((await savedToBrowser(regular)).downloadId, visible.downloadId);
+  for (const [manager, entry] of [[regular, visible], [privateWindow, hidden]]) {
+    native.get(entry.downloadId).state = "complete";
+    await manager.nativeChanged({id: entry.downloadId, state: {current: "complete"}});
+    await manager.pump();
+  }
+  await privateWindow.clear();
+  assert.equal((await privateWindow.list()).length, 0);
+  assert.equal((await regular.list())[0].status, "complete");
+});
+
+test("settings select the most specific host, keep filenames inside Downloads and isolate authenticated requests", async () => {
+  const prefs=normalizeSettings({folder:"Library",qualityHeight:1080,rules:[
+    {host:"example.test",template:"{site}-{title}"},
+    {host:"media.example.test",folder:"Lessons",template:"{selector}-{title}",format:"m4a",qualityHeight:720,sessionMedia:true}
+  ]});
+  const format=siteSettings(prefs,"media.example.test"), media={kind:"file",ext:"mp4",url:"https://media.example.test/video.mp4",title:"A/B"};
+  assert.equal(format.qualityHeight,720);
+  assert.equal(downloadPath(media,normalizeOptions({},format),format,{host:"media.example.test",selectedText:"Week 2"}),"Library/Lessons/Week 2-A B.m4a");
+  assert.equal(siteSettings(prefs,"notexample.test").format,"source");
+  assert.throws(()=>folderPath("../outside"));
+  assert.deepEqual(outputDetails({...media,mediaType:"audio",ext:"mp3"},normalizeOptions({audioLanguage:"en"})),{ext:"mp3",process:false});
+  const origin=sessionFor("https://media.example.test/page",media.url,true);
+  assert.equal(origin,"https://media.example.test");
+  assert.equal(sessionFor("https://example.test/page",media.url,true),"");
+  assert.equal(sessionFor("http://example.test/page","http://example.test/movie",true),"");
+  const options=[];
+  const get=mediaRequest(origin,async (_,init)=>{options.push(init); return new Response("ok");});
+  await get(media.url); await get("https://cdn.example.test/segment",{credentials:"include"});
+  assert.equal(options[0].credentials,"include"); assert.equal(options[0].redirect,"error");
+  assert.equal(options[1].credentials,"omit");
+});

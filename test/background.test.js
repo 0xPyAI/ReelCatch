@@ -18,7 +18,8 @@ test("main-frame response metadata and early transfer updates survive worker eve
   globalThis.chrome = {
     runtime: {id: "reelcatch-test", getURL: path => root + path, getContexts: async () => [],
       onInstalled: event("install"), onMessage: event("message")},
-    storage: {local, session}, action: {setBadgeText: async () => {}},
+    storage: {local, session, onChanged: event("storage")}, action: {setBadgeText: async () => {}},
+    commands: {onCommand: event("command")},
     tabs: {onRemoved: event("remove")}, webRequest: {onHeadersReceived: event("headers")},
     webNavigation: {onCommitted: event("navigate"), onHistoryStateUpdated: event("history")},
     downloads: {onChanged: event("download")}, contextMenus: {onClicked: event("menu")}

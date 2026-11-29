@@ -1,11 +1,13 @@
-import { classifyMedia, fromResponse, safeFilename } from "./discovery.js";
+import { classifyMedia, fromResponse } from "./discovery.js";
+import { downloadPath, hostOf, normalizeOptions, outputDetails, readSettings, siteSettings } from "./preferences.js";
+import { createJobs } from "./jobs.js";
+import { sessionFor } from "./media-request.js";
 
 const httpPages = ["http://*/*", "https://*/*"];
 const panelUrl = chrome.runtime.getURL("panel.html");
 const workerUrl = chrome.runtime.getURL("offscreen.html");
 const queues = new Map();
 const upcomingMedia = new Map();
-const active = job => job.status === "preparing" || job.status === "saving";
 let creatingDocument;
 
 function inOrder(key, operation) {
@@ -39,7 +41,14 @@ async function storeCatalog(id, state) {
   await chrome.action.setBadgeText({tabId: id, text: state.items.length ? String(state.items.length) : ""}).catch(() => {});
 }
 
-function addCandidate(state, data) {
+function captionSources(value) {
+  if (!Array.isArray(value)) return [];
+  return value.slice(0, 50).filter(t => t && mediaUrl(t.url)).map(t => ({url: mediaUrl(t.url),
+    language: String(t.language || "").slice(0, 48), label: String(t.label || "").slice(0, 120),
+    format: String(t.format || "").slice(0, 24), default: t.default === true}));
+}
+
+function addCandidate(state, data, frame) {
   const url = mediaUrl(data.url);
   if (!url) return false;
   const current = state.items.find(item => item.url === url);
@@ -47,6 +56,11 @@ function addCandidate(state, data) {
   if (!current && !format) return false;
   const item = current || {id: crypto.randomUUID(), url, ...format};
   let dirty = !current;
+  if (frame && item.frame !== frame) { item.frame = frame; dirty = true; }
+  if (Array.isArray(data.captions)) {
+    const captions = captionSources(data.captions);
+    if (JSON.stringify(item.captions || []) !== JSON.stringify(captions)) { item.captions = captions; dirty = true; }
+  }
   const properties = {
     // Response MIME and filenames carry more information than a URL suffix.
     ...(data.kind ? format : {}), title: data.title, filename: data.filename,
@@ -67,7 +81,7 @@ function addCandidate(state, data) {
   return dirty;
 }
 
-function record(id, items, source) {
+function record(id, items, source, pageCaptions) {
   return inOrder(catalogKey(id), async () => {
     const state = await readCatalog(id);
     if (source.timeStamp && state.since && source.timeStamp < state.since) return;
@@ -77,8 +91,17 @@ function record(id, items, source) {
       if (!frame || frame.documentId !== source.documentId || frame.documentLifecycle !== "active") return;
     }
     let changed = false;
+    const frame = source.documentId || ("frame-" + (source.frameId || 0));
+    if (Array.isArray(pageCaptions)) {
+      state.frameCaptions ||= {};
+      const refs = captionSources(pageCaptions);
+      if (JSON.stringify(state.frameCaptions[frame] || []) !== JSON.stringify(refs)) {
+        state.frameCaptions[frame] = refs;
+        changed = true;
+      }
+    }
     for (const item of items) {
-      if (item && addCandidate(state, item)) changed = true;
+      if (item && addCandidate(state, item, frame)) changed = true;
     }
     if (changed) await storeCatalog(id, state);
   });
@@ -127,8 +150,10 @@ async function rescan(id) {
 }
 
 async function getItem(tabId, itemId) {
-  const item = (await readCatalog(tabId)).items.find(item => item.id === itemId);
+  const state = await readCatalog(tabId);
+  const item = state.items.find(item => item.id === itemId);
   if (!item) throw new Error("This source has left the page. Scan again to find it.");
+  if (!item.captions?.length && state.frameCaptions?.[item.frame]) item.captions = state.frameCaptions[item.frame];
   return item;
 }
 
@@ -153,157 +178,57 @@ async function engine(message) {
   return result.data;
 }
 
-async function readJobs() {
-  return (await chrome.storage.local.get("jobs")).jobs || [];
-}
-
-function editJobs(operation) {
-  return inOrder("jobs", async () => {
-    const jobs = await readJobs();
-    const result = await operation(jobs);
-    if (result !== false) {
-      const recent = jobs.filter(j => !active(j)).slice(0, 40);
-      await chrome.storage.local.set({jobs: jobs.filter(j => active(j) || recent.includes(j))});
-    }
-    return result;
-  });
-}
-
-function jobFilename(item, pageTitle) {
-  const ext = item.kind === "file" ? item.ext : "mp4";
-  const name = item.title || (item.filename && item.filename.replace(/\.[a-z0-9]{1,6}$/i, "")) || pageTitle || "Video";
-  return safeFilename(name, ext);
-}
-
-async function browserSave(job, url) {
-  job.downloadId = await chrome.downloads.download({url, filename: job.filename, conflictAction: "uniquify", saveAs: false});
-  job.status = "saving";
-  job.progress = 0;
-  delete job.activity;
-}
-
-async function startJob(tabId, item, choice) {
-  const tab = await chrome.tabs.get(tabId);
-  const sourceKey = [tabId, item.id, choice || "auto"].join("/");
-  return editJobs(async jobs => {
-    const existing = jobs.find(j => j.sourceKey === sourceKey && active(j));
-    if (existing) return existing.id;
-    if (jobs.filter(j => active(j) && j.kind !== "file").length >= 3 && item.kind !== "file") {
-      throw new Error("Three streams are already saving. Finish or cancel one, then try again.");
-    }
-    const job = {id: crypto.randomUUID(), sourceKey, filename: jobFilename(item, tab.title), kind: item.kind,
-      status: "preparing", progress: 0, createdAt: Date.now()};
-    jobs.unshift(job);
-    try {
-      if (item.kind === "file") await browserSave(job, item.url);
-      else await engine({action: "start", id: job.id, kind: item.kind, url: item.url, choice});
-    } catch (error) {
-      job.status = "failed";
-      job.error = error.message;
-    }
-    return job.id;
-  });
-}
-
-function cancelJob(id) {
-  return editJobs(async jobs => {
-    const job = jobs.find(j => j.id === id);
-    if (!job || !active(job)) return false;
-    if (job.downloadId !== undefined) {
-      const [entry] = await chrome.downloads.search({id: job.downloadId});
-      if (entry?.state === "complete") { job.status = "complete"; job.progress = 1; return; }
-      await chrome.downloads.cancel(job.downloadId);
-    } else if (job.kind !== "file") {
-      await engine({action: "cancel", id});
-    }
-    job.status = "canceled";
-  });
-}
-
-function downloadState(job, state, error) {
-  if (state === "complete") {
-    job.status = "complete";
-    job.progress = 1;
-  } else if (error === "USER_CANCELED" || job.status === "canceled") {
-    job.status = "canceled";
-  } else {
-    job.status = "failed";
-    job.error = error ? "Browser download interrupted (" + error + ")." : "The browser download was interrupted.";
-  }
-}
-
 async function release(id) {
-  // Cleanup has no work to do when the offscreen document has already gone away.
   await chrome.runtime.sendMessage({target: "engine", action: "release", id}).catch(() => {});
 }
+const privateContext = chrome.extension?.inIncognitoContext === true;
+const jobs = createJobs(engine, release, privateContext);
+chrome.downloads.onChanged.addListener(delta => jobs.nativeChanged(delta).catch(console.error));
 
-chrome.downloads.onChanged.addListener(delta => {
-  const state = delta.state?.current;
-  if (state !== "complete" && state !== "interrupted") return;
-  editJobs(async jobs => {
-    const job = jobs.find(j => j.downloadId === delta.id);
-    if (!job) return false;
-    const [entry] = await chrome.downloads.search({id: delta.id});
-    downloadState(job, state, entry?.error);
-    if (job.kind !== "file") await release(job.id);
-  }).catch(console.error);
-});
-
-async function listJobs() {
-  const jobs = await readJobs();
-  await Promise.all(jobs.filter(j => j.status === "saving" && j.downloadId !== undefined).map(async job => {
-    const [entry] = await chrome.downloads.search({id: job.downloadId});
-    if (entry?.totalBytes > 0) job.progress = entry.bytesReceived / entry.totalBytes;
-  }));
-  return jobs;
+async function pageContext(tabId) {
+  return Number.isInteger(tabId) ? chrome.tabs.get(tabId).catch(() => ({})) : {};
 }
 
-async function fromEngine(message) {
-  return editJobs(async jobs => {
-    const job = jobs.find(j => j.id === message.id);
-    if (!job || job.status !== "preparing") {
-      if (message.type === "STREAM_READY") await release(message.id);
-      return false;
-    }
-    if (message.type === "STREAM_PROGRESS") {
-      const fraction = Math.min(1, Math.max(0, Number(message.value) || 0));
-      if (job.progress === fraction && !message.activity) return false;
-      job.progress = fraction;
-      if (message.activity) job.activity = message.activity;
-    } else if (message.type === "STREAM_READY") {
-      try {
-        if (!message.url?.startsWith("blob:" + chrome.runtime.getURL(""))) throw new Error("Invalid local video file.");
-        await browserSave(job, message.url);
-      } catch (error) {
-        job.status = "failed";
-        job.error = error.message;
-        await release(job.id);
-      }
-    } else if (message.type === "STREAM_ERROR") {
-      job.status = "failed";
-      job.error = message.error;
-    }
-  });
+async function makeRecipe(item, input, settings, tab) {
+  const site = hostOf(mediaUrl(tab.url)) || hostOf(item.url);
+  const prefs = siteSettings(settings, site);
+  const options = normalizeOptions(input, prefs);
+  options.sessionOrigin = sessionFor(tab.url, item.url, prefs.sessionMedia);
+  if (options.intent === "record" && item.kind !== "hls") throw new Error("Live recording requires an HLS source.");
+  let selectedText = "";
+  if (!options.name && prefs.selector && tab.id != null && mediaUrl(tab.url) && prefs.template.includes("{selector}")) {
+    try {
+      const [match] = await chrome.scripting.executeScript({target: {tabId: tab.id},
+        func: selector => document.querySelector(selector)?.textContent?.trim().slice(0, 230) || "", args: [prefs.selector]});
+      selectedText = match?.result || "";
+    } catch { /* Some pages have no matching element. */ }
+  }
+  const filename = downloadPath(item, options, prefs, {host: site, pageTitle: tab.title, selectedText});
+  const {process} = outputDetails(item, options);
+  // Only the session recipe contains the media URL, which can include a signed query.
+  const inputBytes = new TextEncoder().encode(JSON.stringify([item.url, options, filename]));
+  const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", inputBytes));
+  const sourceKey = Array.from(digest, n => n.toString(16).padStart(2, "0")).join("");
+  return {item, options, filename, site, process, sourceKey, sourceTabId: tab.id, pageUrl: mediaUrl(tab.url),
+    private: !!tab.incognito, sessionOnly: !prefs.history || !!tab.incognito};
 }
 
-// A suspended service worker can reconnect to a running transfer. A browser
-// restart can remove the offscreen document or interrupt a native download.
-async function recover() {
-  await editJobs(async jobs => {
-    if (!jobs.some(active)) return false;
-    const contexts = await chrome.runtime.getContexts({contextTypes: ["OFFSCREEN_DOCUMENT"], documentUrls: [workerUrl]});
-    const ids = contexts.length ? (await engine({action: "active"})) : [];
-    for (const job of jobs.filter(active)) {
-      if (job.downloadId !== undefined) {
-        const [entry] = await chrome.downloads.search({id: job.downloadId});
-        if (entry?.state === "in_progress") continue;
-        downloadState(job, entry?.state, entry?.error);
-        if (job.kind !== "file") await release(job.id);
-      } else if (!ids.includes(job.id)) {
-        job.status = "failed";
-        job.error = "The browser closed before the stream finished. Open the source page to download it again.";
-      }
-    }
+async function addItems(items, options, tab) {
+  const settings = await readSettings();
+  const recipes = await Promise.all(items.map(i => makeRecipe(i, options, settings, tab)));
+  return jobs.add(recipes);
+}
+
+function manualItems(value, hint) {
+  const urls = [...new Set(String(value || "").split(/\s+/).filter(Boolean))];
+  if (!urls.length || urls.length > 100) throw new Error("Enter between one and 100 media URLs.");
+  return urls.map((value, i) => {
+    const url = mediaUrl(value);
+    if (!url) throw new Error("Link " + (i+1) + " must be an HTTP or HTTPS media URL.");
+    const mime = hint === "hls" ? "application/vnd.apple.mpegurl" : hint === "dash" ? "application/dash+xml" : "";
+    const format = classifyMedia(url, mime);
+    if (!format) throw new Error("Could not identify link " + (i+1) + ". Use a direct media URL or choose HLS or DASH.");
+    return {url, ...format};
   });
 }
 
@@ -311,18 +236,34 @@ async function fromPanel(message) {
   const {type, tabId, itemId} = message;
   if (type === "LIST") return (await readCatalog(tabId)).items;
   if (type === "RESCAN_TAB") { await rescan(tabId); return true; }
-  if (type === "JOBS") return listJobs();
-  if (type === "CANCEL") return cancelJob(message.id);
-  if (type === "SHOW") {
-    const job = (await readJobs()).find(j => j.id === message.id && j.status === "complete");
-    if (job?.downloadId !== undefined) chrome.downloads.show(job.downloadId);
-    return;
+  if (type === "JOBS") return jobs.list();
+  if (["CANCEL","SHOW","FINISH","PAUSE","RESUME","RETRY","SOURCE_PAGE","DELETE_FILE"].includes(type)) {
+    return jobs.control(type, message.id);
   }
-  if (type === "INSPECT" || type === "SAVE") {
+  if (type === "CLEAR_HISTORY") return jobs.clear();
+  if (type === "MANUAL") {
+    const items = manualItems(message.urls, message.hint);
+    const tab = await pageContext(tabId);
+    return addItems(items, message.options || {}, {incognito: tab.incognito});
+  }
+  if (type === "BATCH") {
+    const ids = Array.isArray(message.ids) ? [...new Set(message.ids)].slice(0,48) : [];
+    if (!ids.length) throw new Error("Select at least one source to download.");
+    const tab = await pageContext(tabId);
+    const items = await Promise.all(ids.map(id => getItem(tabId, id)));
+    return addItems(items, {}, tab);
+  }
+  if (["INSPECT","DETAILS","SAVE"].includes(type)) {
     const item = await getItem(tabId, itemId);
-    if (type === "SAVE") return startJob(tabId, item, message.choice);
-    const choices = await engine({action: "inspect", kind: item.kind, url: item.url});
-    return choices;
+    if (type === "SAVE") {
+      const ids = await addItems([item], message.options || {choice: message.choice}, await pageContext(tabId));
+      return ids[0];
+    }
+    if (type === "DETAILS") {
+      const tab = await pageContext(tabId), prefs = siteSettings(await readSettings(), hostOf(tab.url));
+      return engine({action: "details", item, sessionOrigin: sessionFor(tab.url, item.url, prefs.sessionMedia)});
+    }
+    return engine({action: "inspect", kind: item.kind, url: item.url});
   }
   throw new Error("Unknown panel action.");
 }
@@ -331,11 +272,11 @@ chrome.runtime.onMessage.addListener((message, sender, respond) => {
   if (!message || message.target === "engine" || sender.id !== chrome.runtime.id) return false;
   let work;
   if (message.type === "DISCOVER" && sender.tab && mediaUrl(sender.url) && Array.isArray(message.items)) {
-    const items = message.items.slice(0, 64).filter(item => item && typeof item === "object").map(({url, mime, title, width, height, duration}) =>
-      ({url, mime, title, width, height, duration}));
-    work = record(sender.tab.id, items, sender);
+    const items = message.items.slice(0, 64).filter(item => item && typeof item === "object").map(({url, mime, title, width, height, duration, captions}) =>
+      ({url, mime, title, width, height, duration, captions}));
+    work = record(sender.tab.id, items, sender, message.pageCaptions);
   } else if (sender.url === workerUrl && ["STREAM_PROGRESS","STREAM_READY","STREAM_ERROR"].includes(message.type)) {
-    work = fromEngine(message);
+    work = jobs.fromEngine(message);
   } else if (sender.url === panelUrl || sender.url === panelUrl + "?view=side") {
     work = fromPanel(message);
   } else {
@@ -345,11 +286,14 @@ chrome.runtime.onMessage.addListener((message, sender, respond) => {
   return true;
 });
 
-chrome.runtime.onInstalled.addListener(() => {
-  chrome.action.setBadgeBackgroundColor({color: "#246351"});
+function contextMenu(enabled) {
   chrome.contextMenus.removeAll(() => {
-    chrome.contextMenus.create({id: "save-media", title: "Download with ReelCatch", contexts: ["video", "audio"], documentUrlPatterns: httpPages});
+    if (enabled) chrome.contextMenus.create({id: "save-media", title: "Download with ReelCatch", contexts: ["video", "audio"], documentUrlPatterns: httpPages});
   });
+}
+chrome.runtime.onInstalled.addListener(async () => {
+  chrome.action.setBadgeBackgroundColor({color: "#246351"});
+  if (!privateContext) contextMenu((await readSettings()).contextMenu);
 });
 chrome.contextMenus.onClicked.addListener((info, tab) => {
   if (info.menuItemId !== "save-media" || tab?.id == null) return;
@@ -361,9 +305,27 @@ chrome.contextMenus.onClicked.addListener((info, tab) => {
       const format = classifyMedia(source);
       if (format) item = {id: crypto.randomUUID(), url: source, ...format};
     }
-    if (item) await startJob(tab.id, item);
+    if (item) await addItems([item], {}, tab);
     else await chrome.action.openPopup();
   })().catch(console.error);
 });
 
-recover().catch(console.error);
+chrome.storage.onChanged.addListener((changes, area) => {
+  if (area !== "local" || !changes.preferences) return;
+  if (!privateContext) {
+    if (changes.preferences.oldValue?.contextMenu !== changes.preferences.newValue?.contextMenu) contextMenu(changes.preferences.newValue?.contextMenu !== false);
+    if (changes.preferences.newValue?.history === false) jobs.forgetHistory().catch(console.error);
+  }
+  void jobs.pump();
+});
+
+chrome.commands.onCommand.addListener(async (command, tab) => {
+  if (command !== "save-first" || tab?.id == null) return;
+  try {
+    const {items} = await readCatalog(tab.id);
+    const first = items.find(i => i.kind === "hls" || i.kind === "dash") || items[0];
+    if (first) await addItems([await getItem(tab.id, first.id)], {}, tab);
+    else await chrome.action.openPopup();
+  } catch (error) { console.error(error); }
+});
+jobs.recover().catch(console.error);

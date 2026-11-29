@@ -2,9 +2,10 @@
   "manifest_version": 3,
   "name": "ReelCatch Video Downloader",
   "short_name": "ReelCatch",
-  "version": "1.1.0",
+  "version": "2.0.0",
   "minimum_chrome_version": "127",
-  "description": "Find media in the current tab and save video files, HLS, and DASH streams to your Downloads folder.",
+  "incognito": "split",
+  "description": "Download videos, audio and captions, record live HLS, and queue media in Brave.",
   "icons": {
     "16": "icons/16.png",
     "32": "icons/32.png",
@@ -18,7 +19,10 @@
   },
   "background": {"service_worker": "background.js", "type": "module"},
   "side_panel": {"default_path": "panel.html?view=side"},
+  "options_ui": {"page": "options.html", "open_in_tab": true},
+  "content_security_policy": {"extension_pages": "script-src 'self' 'wasm-unsafe-eval'; worker-src 'self'; object-src 'self'"},
   "permissions": ["webRequest", "webNavigation", "downloads", "storage", "offscreen", "contextMenus", "scripting", "sidePanel"],
+  "optional_permissions": ["downloads.open", "notifications"],
   "host_permissions": ["http://*/*", "https://*/*"],
   "content_scripts": [{
     "matches": ["http://*/*", "https://*/*"],
@@ -30,6 +34,10 @@
     "_execute_action": {
       "suggested_key": {"default": "Alt+Shift+V"},
       "description": "Open ReelCatch"
+    },
+    "save-first": {
+      "suggested_key": {"default": "Alt+Shift+D"},
+      "description": "Save the first detected stream or file using your defaults"
     }
   }
 }

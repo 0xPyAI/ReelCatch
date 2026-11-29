@@ -1,8 +1,13 @@
+import { hostOf, normalizeSettings, readSettings, siteSettings } from "./preferences.js";
+import { setupDialogs } from "./panel-options.js";
+
 const $ = id => document.getElementById(id);
 const isSide = new URLSearchParams(location.search).get("view") === "side";
 document.documentElement.classList.toggle("side", isSide);
 $("side").hidden = isSide || !chrome.sidePanel?.open;
-const qualities = new Map(), selection = new Map();
+let settings = normalizeSettings(), selecting = false, canOpenFiles = false, deleteTarget;
+const selected = new Set();
+const dialogs = setupDialogs(send, () => show("jobs"));
 let tab, windowId, mode = "media", jobs = [], list = [], listRevision = 0, jobRevision = 0, noticeTimer;
 
 function el(tag, cls, text) {
@@ -23,6 +28,11 @@ function notify(message) {
   $("notice").textContent = message;
   $("notice").hidden = !message;
   if (message) noticeTimer = setTimeout(() => { $("notice").hidden = true; }, 6500);
+}
+
+function appearance() {
+  const data = document.documentElement.dataset;
+  data.theme = settings.theme; data.textSize = settings.textSize; data.width = settings.width;
 }
 
 function button(label, style, action) {
@@ -75,50 +85,43 @@ function mediaCard(item) {
   if (item.bytes) meta.push(readableBytes(item.bytes));
   const isStream = item.kind !== "file";
   heading(article, (isStream ? item.kind : item.ext).toUpperCase(), title, meta.join(" · "));
-  const key = tab.id + "/" + item.id;
-  const download = button(isStream ? "Download MP4" : "Download", "primary", async () => {
-    await send("SAVE", {itemId: item.id, choice: selection.get(key) || "auto"});
-    show("jobs");
-  });
-  download.setAttribute("aria-label", (isStream ? "Download as MP4" : "Download") + " — " + title);
-  actions.append(download);
-  if (isStream) {
-    const data = qualities.get(key);
-    if (Array.isArray(data)) {
-      const select = el("select");
-      select.setAttribute("aria-label", "Quality for " + title);
-      for (const {id, label} of data) select.add(new Option(label, id));
-      if (selection.has(key)) select.value = selection.get(key);
-      select.onchange = () => selection.set(key, select.value);
-      actions.append(select);
-    } else {
-      const pick = button(data?.loading ? "Reading qualities…" : "Choose quality", "secondary", async () => {
-        qualities.set(key, {loading: true});
-        renderMedia();
-        try {
-          const choices = await send("INSPECT", {itemId: item.id});
-          if (!choices?.length) throw new Error("This stream has no available qualities.");
-          qualities.set(key, choices);
-        } catch (error) {
-          qualities.set(key, {error: error.message});
-        }
-        renderMedia();
-      });
-      pick.disabled = !!data?.loading;
-      actions.append(pick);
-    }
+  const prefs = siteSettings(settings, hostOf(tab?.url) || url.hostname);
+  if (selecting) {
+    const label = el("label", "check pick-source"), checkbox = el("input");
+    checkbox.type = "checkbox"; checkbox.checked = selected.has(item.id);
+    checkbox.onchange = () => { if (checkbox.checked) selected.add(item.id); else selected.delete(item.id); updateBatch(); };
+    label.append(checkbox, document.createTextNode("Select source")); article.prepend(label);
+  }
+  const label = prefs.format !== "source" ? "Download " + prefs.format.toUpperCase() : isStream ? "Download MP4" : "Download";
+  const download = button(label, "primary", async () => { await send("SAVE", {itemId: item.id}); show("jobs"); });
+  download.setAttribute("aria-label", label + " — " + title);
+  actions.append(download, button("Options", "secondary", () => dialogs.open(item, prefs, tab?.title)));
+  if (!isStream) {
+    actions.append(button("Preview", "text-button", async node => {
+      const old = article.querySelector(".media-preview");
+      if (old) { old.pause(); old.removeAttribute("src"); old.load(); old.remove(); node.textContent = "Preview"; return; }
+      const media = el(item.mediaType === "audio" ? "audio" : "video", "media-preview");
+      media.controls = true; media.preload = "metadata"; media.src = item.url; article.append(media); node.textContent = "Close preview";
+    }));
   }
   actions.append(button("Copy link", "text-button", async () => {
     await navigator.clipboard.writeText(item.url);
     notify("Media link copied.");
   }));
   article.append(actions);
-  const error = qualities.get(key)?.error;
-  if (error) article.append(el("p", "error", error));
   return article;
 }
 
+function updateBatch() {
+  $("batch-bar").hidden = !selecting;
+  $("select-mode").hidden = !list.length;
+  $("select-mode").textContent = selecting ? "Done selecting" : "Select";
+  $("save-selection").disabled = !selected.size;
+  $("save-selection").textContent = selected.size ? "Download selected (" + selected.size + ")" : "Download selected";
+}
 function renderMedia() {
+  for (const id of selected) if (!list.some(i => i.id === id)) selected.delete(id);
+  updateBatch();
   $("media-count").textContent = list.length;
   const supported = /^https?:\/\//.test(tab?.url || "");
   $("scan").hidden = !supported;
@@ -128,11 +131,15 @@ function renderMedia() {
       : empty("Open a page with a video", "ReelCatch finds media on HTTP and HTTPS pages."));
     return;
   }
-  const sorted = [...list].sort((a, b) => Number(a.kind === "file") - Number(b.kind === "file"));
+  const sorted = [...list];
+  if (settings.sort === "streams") sorted.sort((a,b) => Number(a.kind === "file") - Number(b.kind === "file"));
+  if (settings.sort === "size") sorted.sort((a,b) => (b.bytes || 0) - (a.bytes || 0));
+  if (settings.sort === "name") sorted.sort((a,b) => String(a.title || a.filename || a.url).localeCompare(String(b.title || b.filename || b.url)));
+  if (settings.sort === "oldest") sorted.reverse();
   $("media-list").replaceChildren(...sorted.map(mediaCard));
 }
 
-const statusLabels = {preparing: "Reading playlist", saving: "Saving to Downloads", complete: "Saved", failed: "Failed", canceled: "Canceled"};
+const statusLabels = {queued: "Queued", paused: "Paused", preparing: "Reading playlist", saving: "Saving to Downloads", complete: "Saved", failed: "Failed", canceled: "Canceled"};
 const jobRows = new Map();
 function createJobRow(job) {
   const article = el("article");
@@ -141,36 +148,71 @@ function createJobRow(job) {
   bar.setAttribute("aria-label", "Download progress");
   const cancel = button("Cancel", "secondary", () => send("CANCEL", {id: job.id}));
   const reveal = button("Show in folder", "secondary", () => send("SHOW", {id: job.id}));
-  const row = {article, meta, details, bar, error, actions, cancel, reveal};
-  actions.append(cancel, reveal);
-  article.append(details, bar, error, actions);
+  const finish = button("Finish & save", "primary", () => send("FINISH", {id: job.id}));
+  const pause = button("Pause", "secondary", () => send("PAUSE", {id: job.id}));
+  const resume = button("Resume", "primary", () => send("RESUME", {id: job.id}));
+  const retry = button("Retry", "secondary", () => send("RETRY", {id: job.id}));
+  const more = el("details","job-tools"), extras = el("div","actions");
+  const open = button("Open file","secondary", async () => {
+    if (!canOpenFiles) {
+      canOpenFiles = await chrome.permissions.request({permissions:["downloads.open"]});
+      if (canOpenFiles) notify("Permission granted. Click Open file to play it.");
+      return;
+    }
+    await chrome.downloads.open(row.current.downloadId);
+  });
+  const source = button("Source page","secondary",() => send("SOURCE_PAGE",{id:job.id}));
+  const again = button("Download again","secondary",() => send("RETRY",{id:job.id}));
+  const copy = button("Copy details","text-button",async () => {
+    const j = row.current;
+    await navigator.clipboard.writeText([j.filename,j.site,j.kind?.toUpperCase(),statusLabels[j.status],j.error || j.warning].filter(Boolean).join("\n"));
+    notify("Download details copied.");
+  });
+  const remove = button("Delete file","text-button",() => { deleteTarget = job.id; $("delete-name").textContent = job.filename; $("delete-dialog").showModal(); });
+  extras.append(open,source,again,copy,remove); more.append(el("summary","","More actions"),extras);
+  const row = {article, meta, details, bar, error, actions, cancel, reveal, finish, pause, resume, retry, open, source, again, remove, current:job};
+  actions.append(finish, resume, pause, cancel, retry, reveal);
+  article.append(details, bar, error, actions, more);
   jobRows.set(job.id, row);
   return row;
 }
 
 function jobCard(job) {
   const row = jobRows.get(job.id) || createJobRow(job);
+  row.current = job;
   const running = ["preparing", "saving"].includes(job.status);
   const activity = job.status === "preparing" && job.activity;
   const fetching = activity?.phase === "fetching";
   let pct = Math.floor((job.progress || 0) * 100);
   let status = statusLabels[job.status];
+  if (job.status === "complete" && job.fileRemoved) status = "File deleted";
+  if (job.status === "preparing" && job.kind === "file") status = "Opening media";
   if (fetching) {
     status = "Downloading segments";
     pct = activity.total ? Math.floor(activity.completed / activity.total * 100) : 0;
   } else if (activity?.phase === "assembling") {
     status = "Writing MP4";
+  } else if (activity?.phase === "converting") {
+    status = "Exporting " + job.filename.split(".").pop().toUpperCase();
+  } else if (activity?.phase === "recording") {
+    status = "Recording live"; pct = 0;
   }
   if (running && pct > 0) status += " · " + pct + "%";
   row.meta.textContent = status;
-  row.details.hidden = !fetching;
-  if (fetching) {
+  const recording = activity?.phase === "recording";
+  row.details.hidden = !fetching && !recording;
+  if (fetching || recording) {
     const details = [];
-    if (activity.total > 0) details.push(activity.completed.toLocaleString() + " of " + activity.total.toLocaleString() + " segments");
+    if (recording && Number.isFinite(activity.elapsedSeconds)) details.push(duration(activity.elapsedSeconds) + " recorded");
+    if (!recording && activity.total > 0) details.push(activity.completed.toLocaleString() + " of " + activity.total.toLocaleString() + " segments");
     if (activity.bytes > 0) details.push(readableBytes(activity.bytes) + " received");
     const stalled = Date.now() - activity.updated >= 15000;
     if (activity.rate > 0 && !stalled) details.push(readableBytes(activity.rate) + "/s");
     if (stalled) details.push("Waiting for data");
+    else if (fetching && job.startedAt && activity.completed >= 5 && activity.total > activity.completed) {
+      const elapsed = (Date.now() - job.startedAt) / 1000;
+      if (elapsed >= 5) details.push("~" + duration(elapsed * (activity.total - activity.completed) / activity.completed) + " left");
+    }
     row.details.textContent = details.join(" · ");
   }
   row.bar.hidden = !running;
@@ -184,32 +226,40 @@ function jobCard(job) {
       else row.bar.removeAttribute("value");
     }
   }
-  row.error.hidden = !job.error || job.status !== "failed";
-  row.error.textContent = row.error.hidden ? "" : job.error;
-  row.cancel.hidden = !running;
-  row.reveal.hidden = job.status !== "complete";
-  row.actions.hidden = !running && job.status !== "complete";
+  row.error.hidden = !((job.error && job.status === "failed") || job.warning);
+  row.error.textContent = row.error.hidden ? "" : job.warning || job.error;
+  row.cancel.hidden = !(running || job.status === "queued" || job.status === "paused");
+  row.reveal.hidden = row.open.hidden = row.remove.hidden = job.status !== "complete" || !!job.fileRemoved;
+  row.source.hidden = !job.hasSource; row.again.hidden = job.status !== "complete" || !job.canRetry;
+  row.finish.hidden = !recording;
+  row.pause.hidden = !(job.status === "saving" && job.downloadId != null || fetching && job.intent !== "record");
+  row.resume.hidden = job.status !== "paused";
+  row.retry.hidden = !job.canRetry || !["failed","canceled"].includes(job.status);
+  row.actions.hidden = [...row.actions.children].every(b => b.hidden);
   return row.article;
 }
 
 function renderJobs() {
-  const count = jobs.filter(j => ["preparing", "saving"].includes(j.status)).length;
+  const count = jobs.filter(j => ["queued", "preparing", "saving", "paused"].includes(j.status)).length;
   $("job-count").textContent = count;
   $("job-count").hidden = !count;
   if (mode !== "jobs") return;
   const container = $("jobs-list");
-  const ids = new Set(jobs.map(job => job.id));
+  const query = $("history-search").value.trim().toLowerCase();
+  const visible = query ? jobs.filter(j => (j.filename + " " + (j.site || "") + " " + j.status).toLowerCase().includes(query)) : jobs;
+  const ids = new Set(visible.map(job => job.id));
+  $("clear-jobs").hidden = !jobs.some(j => ["failed","complete","canceled"].includes(j.status));
   for (const [id, row] of jobRows) {
     if (!ids.has(id)) { row.article.remove(); jobRows.delete(id); }
   }
-  if (!jobs.length) {
-    container.replaceChildren(empty("No downloads yet", "Choose a file or stream from On this page to save it here."));
+  if (!visible.length) {
+    container.replaceChildren(query ? empty("No matching downloads", "Try another filename or site.") : empty("No downloads yet", "Choose a file or stream from On this page to save it here."));
     return;
   }
   container.querySelector(".empty")?.remove();
   // Leave existing controls attached while transfer data updates under the pointer.
   let next = container.firstElementChild;
-  for (const job of jobs) {
+  for (const job of visible) {
     const card = jobCard(job);
     if (card !== next) container.insertBefore(card, next);
     next = card.nextElementSibling;
@@ -248,11 +298,27 @@ async function updateTab() {
   tab = next;
   const supported = /^https?:\/\//.test(tab?.url || "");
   $("site").textContent = supported ? new URL(tab.url).hostname : "Current tab";
-  if (changed) { qualities.clear(); selection.clear(); list = []; renderMedia(); }
+  if (changed) { dialogs.invalidate(); selecting = false; selected.clear(); list = []; renderMedia(); }
   await refreshMedia();
   if (changed && supported) send("RESCAN_TAB").catch(() => {});
 }
 
+$("settings").onclick = () => chrome.runtime.openOptionsPage().catch(err => notify(err.message));
+$("delete-form").onsubmit = async e => {
+  e.preventDefault();
+  try { await send("DELETE_FILE",{id:deleteTarget}); $("delete-dialog").close(); notify("Downloaded file deleted."); }
+  catch (error) { $("delete-dialog").close(); notify(error.message); }
+};
+$("open-folder").onclick = () => { try { chrome.downloads.showDefaultFolder(); } catch (e) { notify(e.message); } };
+$("clear-jobs").onclick = () => send("CLEAR_HISTORY").catch(err => notify(err.message));
+$("select-mode").onclick = () => { selecting = !selecting; selected.clear(); renderMedia(); };
+$("select-all").onclick = () => { for (const item of list) selected.add(item.id); renderMedia(); };
+$("save-selection").onclick = async () => {
+  $("save-selection").disabled = true;
+  try { await send("BATCH", {ids: [...selected]}); selecting = false; selected.clear(); renderMedia(); show("jobs"); }
+  catch (error) { notify(error.message); updateBatch(); }
+};
+$("history-search").oninput = renderJobs;
 $("media-tab").onclick = () => show("media");
 $("jobs-tab").onclick = () => show("jobs");
 $("scan").onclick = async () => {
@@ -266,7 +332,14 @@ $("side").onclick = () => {
 };
 chrome.storage.onChanged.addListener((changes, area) => {
   if (area === "session" && changes["media:" + tab?.id]) refreshMedia().catch(err => notify(err.message));
-  if (area === "local" && changes.jobs) refreshJobs().catch(err => notify(err.message));
+  if (area === "local" && changes.preferences) {
+    settings = normalizeSettings(changes.preferences.newValue || {});
+    appearance(); renderMedia();
+  }
+  const privateContext = chrome.extension?.inIncognitoContext === true;
+  if ((area === "local" && !privateContext && changes.jobs) || (area === "session" && changes[privateContext ? "privateJobs" : "ephemeralJobs"])) {
+    refreshJobs().catch(err => notify(err.message));
+  }
 });
 chrome.tabs.onActivated.addListener(info => {
   if (info.windowId === windowId) updateTab().catch(err => notify(err.message));
@@ -281,6 +354,9 @@ setInterval(() => {
 }, 1200);
 
 try {
+  settings = await readSettings();
+  appearance();
+  canOpenFiles = await chrome.permissions?.contains({permissions:["downloads.open"]}) || false;
   windowId = (await chrome.windows.getCurrent()).id;
   await Promise.all([updateTab(), refreshJobs()]);
 } catch (error) { notify(error.message); }

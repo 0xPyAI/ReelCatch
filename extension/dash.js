@@ -2,6 +2,7 @@ import {
   BlobSource, EncodedAudioPacketSource, EncodedPacketSink, EncodedVideoPacketSource,
   Input, MP4, Mp4OutputFormat, Output, StreamTarget,
 } from './vendor/mediabunny.mjs';
+import { isoLanguage, languagePreferences, languageRank, preferredAudioTrack } from './export-media.js';
 
 const MAX_MANIFEST_BYTES = 2 * 1024 * 1024;
 const MAX_SEGMENTS = 30000;
@@ -39,8 +40,10 @@ function httpUrl(value, base) {
   return url.href;
 }
 
-async function request(url, signal, headers) {
-  const response = await fetch(url, { signal, headers, credentials: 'omit', referrerPolicy: 'no-referrer' });
+async function request(url, signal, fetchMedia, headers) {
+  const init = { signal, headers, referrerPolicy: 'no-referrer' };
+  if (!fetchMedia) init.credentials = 'omit';
+  const response = await (fetchMedia ?? fetch)(url, init);
   if (!response.ok || !response.body) {
     await response.body?.cancel();
     throw new Error('DASH request failed (HTTP ' + response.status + ').');
@@ -48,8 +51,8 @@ async function request(url, signal, headers) {
   return response;
 }
 
-async function readManifest(url, signal) {
-  const response = await request(httpUrl(url), signal);
+async function readManifest(url, signal, fetchMedia) {
+  const response = await request(httpUrl(url), signal, fetchMedia);
   const reader = response.body.getReader();
   const parts = [];
   let size = 0;
@@ -103,7 +106,8 @@ async function readManifest(url, signal) {
       tracks.push({
         id: JSON.stringify([kind, setId, repId]), nodes, kind, main,
         setIndex, height: Number(attr(nodes, 'height')), bandwidth: Number(rep.getAttribute('bandwidth')),
-        codecs: attr(nodes, 'codecs', ''),
+        codecs: attr(nodes, 'codecs', ''), language: attr(nodes, 'lang', 'und'),
+        label: nearestChildren(nodes, 'Label')[0]?.textContent.trim() || '',
       });
     }
   }
@@ -132,14 +136,42 @@ function integer(value, label, min = 0) {
   return n;
 }
 
-export async function inspectDash(url, signal) {
-  const { choices } = await readManifest(url, signal);
+export async function inspectDash(url, signal, fetchMedia) {
+  const { choices } = await readManifest(url, signal, fetchMedia);
   return choices.map(({ id, kind, height, bandwidth, codecs }) => {
     const quality = kind === 'audio' ? 'Audio' : height > 0 ? height + 'p' : 'Video';
     const codec = codecs.split(/[.,]/)[0];
     const bitrate = bandwidth > 0 ? Math.round(bandwidth / 1000) + ' kb/s' : '';
     return { id, label: [quality, codec, bitrate].filter(Boolean).join(' · ') };
   });
+}
+
+export async function inspectDashTracks(url, signal, fetchMedia) {
+  const { audio } = await readManifest(url, signal, fetchMedia);
+  const tracks = new Map();
+  const names = new Intl.DisplayNames(undefined, { type: 'language' });
+  for (const { language, label } of audio) {
+    if (tracks.has(language)) continue;
+    let name = label;
+    if (!name) {
+      try { name = names.of(language); } catch { name = language; }
+    }
+    tracks.set(language, { language, label: name || language });
+  }
+  return [...tracks.values()];
+}
+
+function automaticChoice(choices, height, preferences) {
+  if (choices[0].kind === 'audio') return preferredRepresentation(choices, preferences);
+  if (!(height > 0)) return choices[0];
+  const measured = choices.filter(track => track.height > 0);
+  return measured.find(track => track.height <= height) ||
+    measured.find(track => track.height === measured.at(-1)?.height) || choices[0];
+}
+
+function preferredRepresentation(audio, preferences) {
+  return audio.reduce((best, track) =>
+    languageRank(track.language, preferences) < languageRank(best.language, preferences) ? track : best);
 }
 
 function expandTemplate(template, values) {
@@ -178,6 +210,7 @@ function templateSegments(nodes, rep, base, periodDuration, scale, offset) {
   const result = initial ? [segment(expandTemplate(initial, values), base)] : [];
   const initElement = nearestChildren(nodes, 'Initialization')[0];
   if (!initial && initElement) result.push(segment(initElement.getAttribute('sourceURL') || base, base, initElement.getAttribute('range')));
+  if (result.length) result[0].initialization = true;
   let totalLength = 0;
   const start = integer(attr(nodes, 'startNumber', 1), 'start number');
   const endAttr = attr(nodes, 'endNumber');
@@ -193,6 +226,7 @@ function templateSegments(nodes, rep, base, periodDuration, scale, offset) {
         throw new Error('The DASH segment timeline is out of range.');
       }
       const ref = segment(expandTemplate(media, { ...values, Number: number++, Time: time }), base);
+      ref.time = (time - offset) / scale;
       totalLength += ref.url.length;
       if (totalLength > MAX_SEGMENT_URL_CHARS) throw new Error('This DASH segment index exceeds the supported size.');
       result.push(ref);
@@ -259,6 +293,7 @@ function plan(track, manifest) {
     const urls = nearestChildren(levels, 'SegmentURL');
     if (!urls.length || urls.length > MAX_SEGMENTS) throw new Error('Unsupported DASH segment list length.');
     segments = init ? [segment(init.getAttribute('sourceURL') || base, base, init.getAttribute('range'))] : [];
+    if (init) segments[0].initialization = true;
     let totalLength = 0;
     for (const node of urls) {
       const ref = segment(node.getAttribute('media') || base, base, node.getAttribute('mediaRange'));
@@ -275,14 +310,17 @@ function plan(track, manifest) {
   return { segments, offset: offset / scale };
 }
 
-async function stageTrack(directory, name, trackPlan, signal, onProgress, onTransfer) {
+export { plan as planDashRepresentation };
+
+async function stageTrack(directory, name, trackPlan, {signal, pausePoint, onTransfer, fetchMedia}, onProgress) {
   const file = await directory.getFileHandle(name, { create: true });
   const writable = await file.createWritable();
   try {
     for (const [i, { url, range }] of trackPlan.segments.entries()) {
       signal?.throwIfAborted();
+      if (pausePoint) await pausePoint();
       const headers = range ? { Range: 'bytes=' + range.start + '-' + range.end } : undefined;
-      const response = await request(url, signal, headers);
+      const response = await request(url, signal, fetchMedia, headers);
       const reader = response.body.getReader();
       try {
         const expectedRange = range && (range.start + '-' + range.end);
@@ -294,8 +332,11 @@ async function stageTrack(directory, name, trackPlan, signal, onProgress, onTran
         const length = range ? range.end - range.start + 1 : Number(response.headers.get('content-length'));
         let received = 0;
         for (;;) {
+          if (pausePoint) await pausePoint();
           const { done, value } = await reader.read();
           if (done) break;
+          // A pause may arrive while this read is in flight. Keep its bytes to resume the same response.
+          if (pausePoint) await pausePoint();
           received += value.byteLength;
           onTransfer(value.byteLength, 0);
           if (range && received > length) throw new Error('The server exceeded the DASH byte range.');
@@ -318,7 +359,7 @@ async function stageTrack(directory, name, trackPlan, signal, onProgress, onTran
   return new Input({ formats: [MP4], source: new BlobSource(await file.getFile()) });
 }
 
-async function outputTrack(output, track, offset) {
+async function outputTrack(output, track, offset, declaredLanguage) {
   const codec = await track.getCodec();
   const decoderConfig = await track.getDecoderConfig();
   if (!codec || !decoderConfig || !output.format.getSupportedCodecs().includes(codec)) {
@@ -326,7 +367,7 @@ async function outputTrack(output, track, offset) {
   }
   const video = track.isVideoTrack();
   const source = video ? new EncodedVideoPacketSource(codec) : new EncodedAudioPacketSource(codec);
-  const metadata = { decoderConfig, languageCode: await track.getLanguageCode() };
+  const metadata = { decoderConfig, languageCode: isoLanguage(declaredLanguage || await track.getLanguageCode()) };
   if (video) {
     metadata.transformationMatrix = await track.getTransformationMatrix();
     output.addVideoTrack(source, metadata);
@@ -359,10 +400,13 @@ async function mux(output, tracks, duration, signal, onProgress) {
   await output.finalize();
 }
 
-export async function saveDash(url, choiceId, writable, { signal, onProgress = () => {}, onActivity } = {}) {
-  const manifest = await readManifest(url, signal);
+export async function saveDash(url, choiceId, writable, {
+  signal, onProgress = () => {}, onActivity, qualityHeight = 0, audioLanguage = '', waitIfPaused, fetchMedia,
+} = {}) {
+  const manifest = await readManifest(url, signal, fetchMedia);
+  const preferences = languagePreferences(audioLanguage);
   const selected = choiceId && choiceId !== 'best' && choiceId !== 'auto'
-    ? manifest.choices.find(track => track.id === choiceId) : manifest.choices[0];
+    ? manifest.choices.find(track => track.id === choiceId) : automaticChoice(manifest.choices, qualityHeight, preferences);
   if (!selected) throw new Error('That DASH quality is no longer available. Refresh the quality list.');
   const selectedPlan = plan(selected, manifest);
   const root = await navigator.storage.getDirectory();
@@ -392,6 +436,12 @@ export async function saveDash(url, choiceId, writable, { signal, onProgress = (
     activity.completed += completed;
     publishActivity();
   }
+  const pausePoint = waitIfPaused && (async () => {
+    signal?.throwIfAborted();
+    await waitIfPaused();
+    signal?.throwIfAborted();
+  });
+  const transfer = {signal, pausePoint, fetchMedia, onTransfer: recordTransfer};
   function progress(value) {
     if (value >= reported + 0.002 || value === 1) {
       reported = value;
@@ -400,32 +450,38 @@ export async function saveDash(url, choiceId, writable, { signal, onProgress = (
   }
   try {
     publishActivity(true);
-    const input = await stageTrack(directory, 'primary', selectedPlan, signal, value => progress(value * 0.55), recordTransfer);
+    const input = await stageTrack(directory, 'primary', selectedPlan, transfer, value => progress(value * 0.55));
     inputs.push(input);
     output = new Output({ format: new Mp4OutputFormat({ fastStart: false }), target: new StreamTarget(writable, { chunked: true }) });
     const video = await input.getPrimaryVideoTrack();
-    let audio = await input.getPrimaryAudioTrack();
+    let audio = await preferredAudioTrack(input, preferences);
+    let declaredLanguage = selected.kind === 'audio' && selected.language !== 'und' ? selected.language : null;
     let audioOffset = selectedPlan.offset;
     if (selected.kind === 'video') {
       if (!video) throw new Error('The selected DASH video track is missing.');
       tracks.push(await outputTrack(output, video, selectedPlan.offset));
-      if (!audio && manifest.hasAudio) {
+      const external = manifest.audio.length ? preferredRepresentation(manifest.audio, preferences) : null;
+      const preferExternal = audio && external && preferences.length &&
+        languageRank(external.language, preferences) < languageRank(await audio.getLanguageCode(), preferences);
+      if ((!audio && manifest.hasAudio) || preferExternal) {
         if (!manifest.audio.length) throw new Error('The DASH soundtrack has no supported MP4 representation.');
-        const audioPlan = plan(manifest.audio[0], manifest);
+        const audioPlan = plan(external, manifest);
         activity.total = selectedPlan.segments.length + audioPlan.segments.length;
         publishActivity(true);
-        const audioInput = await stageTrack(directory, 'audio', audioPlan, signal, value => progress(0.55 + value * 0.25), recordTransfer);
+        const audioInput = await stageTrack(directory, 'audio', audioPlan, transfer, value => progress(0.55 + value * 0.25));
         inputs.push(audioInput);
-        audio = await audioInput.getPrimaryAudioTrack();
+        audio = await preferredAudioTrack(audioInput, preferences);
         if (!audio) throw new Error('The DASH soundtrack is missing.');
+        declaredLanguage = external.language !== 'und' ? external.language : null;
         audioOffset = audioPlan.offset;
       }
     } else if (!audio) {
       throw new Error('The selected DASH audio track is missing.');
     }
-    if (audio) tracks.push(await outputTrack(output, audio, audioOffset));
+    if (audio) tracks.push(await outputTrack(output, audio, audioOffset, declaredLanguage));
     if (!activity.total) activity.total = selectedPlan.segments.length;
     publishActivity(true);
+    if (pausePoint) await pausePoint();
     activity.phase = 'assembling';
     publishActivity(true);
     progress(0.8);

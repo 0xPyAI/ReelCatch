@@ -1,0 +1,2 @@
+# Preserve the bytes of packaged third-party code and upstream license texts.
+extension/vendor/** -text -whitespace

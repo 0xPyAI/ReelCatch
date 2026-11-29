@@ -5,11 +5,16 @@
     return;
   }
 
-  const selector = 'video, audio, source, a[href], meta[property^="og:video"]';
+  const selector = ['video', 'audio', 'source', 'track', 'a[href]', 'meta[property^="og:video" i]', 'meta[property^="og:audio" i]',
+    'meta[name^="twitter:player:stream" i]', 'meta[property^="twitter:player:stream" i]',
+    'script[type="application/ld+json" i]', 'link[rel~="preload" i][as="video" i]', 'link[rel~="preload" i][as="audio" i]'].join(',');
   const linkExtension = /\.(?:3g[2p]|aac|aiff?|asf|avi|flac|flv|m3u8|m4[av]|mk[av]|mov|mp[34deg]|mpeg|ogg|og[av]|opus|vob|wav|web[am]|wm[av])$/i;
+  const mimeAliases = new Map(Object.entries({mp3: 'audio/mpeg', aac: 'audio/aac', flac: 'audio/flac', mov: 'video/quicktime',
+    m3u8: 'application/vnd.apple.mpegurl', hls: 'application/vnd.apple.mpegurl', mpd: 'application/dash+xml', dash: 'application/dash+xml'}));
   const seen = new Map();
   const roots = new Set();
   let timer;
+  let lastPageCaptions = '[]';
 
   function mediaUrl(value) {
     if (!value || value.length > 16384) return null;
@@ -36,6 +41,9 @@
     for (const name of ['width', 'height', 'duration']) {
       if (Number.isFinite(fields[name]) && fields[name] > 0) item[name] = fields[name];
     }
+    if (fields.captions && JSON.stringify(fields.captions) !== JSON.stringify(item.captions || [])) {
+      item.captions = fields.captions;
+    }
     // Keep the most informative metadata across repeated events and source tags.
     player = player || Boolean(previous?.player);
     if (previous && player === previous.player && titleRank === previous.titleRank && Object.keys(item).every(key => item[key] === previous.item[key])) return;
@@ -46,9 +54,22 @@
     changes.set(url.href, entry);
   }
 
+  function captionsOf(player) {
+    const captions = [];
+    for (const track of player.children) {
+      if (track.localName !== 'track' || !['subtitles', 'captions'].includes((track.getAttribute('kind') || 'subtitles').toLowerCase())) continue;
+      const url = mediaUrl(track.getAttribute('src'));
+      if (!url || captions.some(caption => caption.url === url.href)) continue;
+      captions.push({ url: url.href, language: (track.srclang || track.getAttribute('srclang') || 'und').slice(0, 50),
+        label: (track.label || track.getAttribute('label') || '').slice(0, 100), default: track.hasAttribute('default') });
+      if (captions.length === 32) break;
+    }
+    return captions;
+  }
+
   function inspectPlayer(player, changes) {
     const title = player.getAttribute('title') || player.getAttribute('aria-label') || '';
-    const fields = { title: title || document.title };
+    const fields = { title: title || document.title, captions: captionsOf(player) };
     const rank = title ? 3 : 1;
     const current = mediaUrl(player.currentSrc);
     const source = mediaUrl(player.getAttribute('src'));
@@ -59,10 +80,79 @@
     add(changes, current, { ...fields, width: player.videoWidth, height: player.videoHeight, duration: player.duration }, rank, true);
   }
 
-  function inspect(element, changes) {
+  function schemaDuration(value) {
+    if (typeof value !== 'string') return;
+    const m = /^P(?:(\d+(?:\.\d+)?)D)?(?:T(?:(\d+(?:\.\d+)?)H)?(?:(\d+(?:\.\d+)?)M)?(?:(\d+(?:\.\d+)?)S)?)?$/i.exec(value);
+    return m && Number(m[1] || 0) * 86400 + Number(m[2] || 0) * 3600 + Number(m[3] || 0) * 60 + Number(m[4] || 0);
+  }
+
+  function schemaMime(value, audio) {
+    if (typeof value !== 'string') return '';
+    const type = value.trim().toLowerCase();
+    if (/^(?:video|audio|application)\/[\w.+-]+(?:\s*;|$)/.test(type)) return type;
+    if (['mp4', 'webm', 'ogg'].includes(type)) return (audio ? 'audio/' : 'video/') + type;
+    return mimeAliases.get(type) || '';
+  }
+
+  function inspectSchema(script, changes, budget) {
+    const raw = script.textContent;
+    if (!raw || raw.length > 256 * 1024 || raw.length > budget.characters || !budget.nodes || !budget.urls) return;
+    budget.characters -= raw.length;
+    let data;
+    try { data = JSON.parse(raw); } catch { return; }
+    const pending = [data];
+    const strings = x => Array.isArray(x) ? x.slice(0, 32) : [x];
+    const field = (obj, name) => obj[name] ?? obj['schema:' + name] ?? obj['https://schema.org/' + name] ?? obj['http://schema.org/' + name];
+    const scalar = value => value && typeof value === 'object' ? (value.value ?? value['@value']) : value;
+    const dimension = value => typeof value === 'number' || typeof value === 'string' ? Number(value) : undefined;
+    while (pending.length && budget.nodes > 0 && budget.urls > 0) {
+      const row = pending.pop();
+      if (!row || typeof row !== 'object') continue;
+      budget.nodes--;
+      const types = strings(row['@type']);
+      if (types.some(type => typeof type === 'string' && /^(?:(?:https?:\/\/schema\.org\/)|schema:)?(?:VideoObject|AudioObject)$/i.test(type))) {
+        const title = scalar(field(row, 'name'));
+        const audio = types.some(type => typeof type === 'string' && /AudioObject$/i.test(type));
+        for (const variant of [row, ...strings(field(row, 'encoding'))]) {
+          if (!variant || typeof variant !== 'object') continue;
+          const format = scalar(field(variant, 'encodingFormat') ?? field(row, 'encodingFormat'));
+          for (const entry of strings(field(variant, 'contentUrl'))) {
+            const uri = typeof entry === 'string' ? entry : entry?.['@id'];
+            const url = typeof uri === 'string' && mediaUrl(uri);
+            if (!url || !budget.urls) continue;
+            budget.urls--;
+            add(changes, url, {title: typeof title === 'string' ? title : '', mime: schemaMime(format, audio),
+              width: dimension(scalar(field(variant, 'width') ?? field(row, 'width'))), height: dimension(scalar(field(variant, 'height') ?? field(row, 'height'))),
+              duration: schemaDuration(field(row, 'duration'))}, 2);
+          }
+        }
+      }
+      for (const child of Object.values(row)) {
+        if (child && typeof child === 'object' && pending.length < budget.nodes) pending.push(child);
+      }
+    }
+  }
+
+  function inspectMeta(element, changes) {
+    const key = (element.getAttribute('property') || element.getAttribute('name') || '').toLowerCase();
+    const group = key.startsWith('og:audio') ? 'og:audio' : key.startsWith('og:video') ? 'og:video' : 'twitter:player:stream';
+    const typeKey = group + (group.startsWith('og:') ? ':type' : ':content_type');
+    const selectMeta = name => 'meta[property="' + name + '" i],meta[name="' + name + '" i]';
+    const names = group.startsWith('og:') ? [group, group + ':url', group + ':secure_url'] : [group];
+    const mime = document.querySelector(selectMeta(typeKey))?.content;
+    if (mime && /^text\/html\b/i.test(mime)) return;
+    if (names.includes(key)) add(changes, mediaUrl(element.content), {mime, title: document.title}, 1);
+    else if (key === typeKey) {
+      for (const source of Array.from(document.querySelectorAll(names.map(selectMeta).join(','))).slice(0, 16)) {
+        add(changes, mediaUrl(source.content), {mime, title: document.title}, 1);
+      }
+    }
+  }
+
+  function inspect(element, changes, budget) {
     if (element.localName === 'video' || element.localName === 'audio') {
       inspectPlayer(element, changes);
-    } else if (element.localName === 'source') {
+    } else if (element.localName === 'source' || element.localName === 'track') {
       const parent = element.parentElement;
       if (parent && ['video', 'audio'].includes(parent.localName)) inspectPlayer(parent, changes);
     } else if (element.localName === 'a') {
@@ -71,10 +161,12 @@
       if (!url || !(linkExtension.test(url.pathname) || /^(?:audio\/|video\/|application\/(?:dash\+xml|(?:vnd\.apple\.|x-)?mpegurl))/i.test(mime))) return;
       const title = element.getAttribute('download') || element.getAttribute('title') || '';
       add(changes, url, { title, mime }, 2);
-    } else if (element.localName === 'meta' && ['og:video', 'og:video:url', 'og:video:secure_url'].includes(element.getAttribute('property'))) {
-      const mime = document.querySelector('meta[property="og:video:type"]')?.content;
-      if (mime && /^text\/html\b/i.test(mime)) return;
-      add(changes, mediaUrl(element.content), { mime, title: document.title }, 1);
+    } else if (element.localName === 'meta') {
+      inspectMeta(element, changes);
+    } else if (element.localName === 'link') {
+      add(changes, mediaUrl(element.getAttribute('href')), {mime: element.type, title: element.title}, 1);
+    } else if (element.localName === 'script') {
+      inspectSchema(element, changes, budget);
     }
   }
 
@@ -82,21 +174,30 @@
     clearTimeout(timer);
     timer = undefined;
     const changes = new Map();
+    const budget = {characters: 1024 * 1024, nodes: 5000, urls: 64};
     // An inserted container and its descendants can appear in the same mutation delivery.
     for (const root of roots) {
       if (!root.isConnected) continue;
       let parent = root.parentNode;
       while (parent && !roots.has(parent)) parent = parent.parentNode;
       if (parent) continue;
-      if (root.matches?.(selector)) inspect(root, changes);
-      for (const element of root.querySelectorAll(selector)) inspect(element, changes);
+      if (root.matches?.(selector)) inspect(root, changes, budget);
+      for (const element of root.querySelectorAll(selector)) inspect(element, changes, budget);
     }
     roots.clear();
     // The worker displays the newest entries first, so actual players should arrive last.
     const items = Array.from(changes.values()).sort((a, b) => Number(a.player) - Number(b.player)).map(entry => entry.item);
     try {
-      for (let i = 0; i < items.length; i += 32) {
-        await chrome.runtime.sendMessage({ type: 'DISCOVER', items: items.slice(i, i + 32) });
+      const players = document.querySelectorAll('video, audio');
+      const only = players.length === 1 ? players[0] : null;
+      const pageCaptions = only && (only.currentSrc || only.getAttribute('src') || '').startsWith('blob:') ? captionsOf(only) : [];
+      const serialized = JSON.stringify(pageCaptions);
+      const pageChanged = serialized !== lastPageCaptions;
+      lastPageCaptions = serialized;
+      for (let i = 0; i < items.length || (i === 0 && pageChanged); i += 32) {
+        const message = { type: 'DISCOVER', items: items.slice(i, i + 32) };
+        if (i === 0 && pageChanged) message.pageCaptions = pageCaptions;
+        await chrome.runtime.sendMessage(message);
       }
     } catch {
       // The document may survive an extension reload. A rescan can submit fresh results.
@@ -104,7 +205,7 @@
   }
 
   function enqueue(root) {
-    if (root.nodeType !== Node.ELEMENT_NODE && root !== document) return;
+    if (!root || (root.nodeType !== Node.ELEMENT_NODE && root !== document)) return;
     if (root !== document && !root.firstElementChild && !root.matches(selector)) return;
     if (!roots.has(document)) {
       if (root === document || roots.size >= 512) {
@@ -119,6 +220,7 @@
 
   function rescan() {
     seen.clear();
+    lastPageCaptions = null;
     roots.clear();
     roots.add(document);
     return flush();
@@ -130,13 +232,16 @@
         if (record.target.matches(selector)) enqueue(record.target);
       } else {
         for (const node of record.addedNodes) enqueue(node);
+        if (record.target.localName === 'script' && record.target.matches(selector)) enqueue(record.target);
+        else if (record.removedNodes.length && ['video', 'audio'].includes(record.target.localName)) enqueue(record.target);
+        else if (Array.from(record.removedNodes).some(node => node.matches?.('video, audio') || node.querySelector?.('video, audio'))) enqueue(document);
       }
     }
   }).observe(document, {
     subtree: true, childList: true, attributes: true,
-    attributeFilter: ['src', 'type', 'href', 'content', 'property', 'download', 'title', 'aria-label'],
+    attributeFilter: ['src', 'type', 'href', 'content', 'property', 'name', 'rel', 'as', 'download', 'title', 'aria-label', 'kind', 'label', 'srclang', 'default'],
   });
-  for (const event of ['loadedmetadata', 'durationchange', 'resize']) {
+  for (const event of ['loadstart', 'loadedmetadata', 'durationchange', 'resize', 'emptied']) {
     document.addEventListener(event, ({ target }) => {
       if (target.localName === 'video' || target.localName === 'audio') enqueue(target);
     }, true);
@@ -147,6 +252,7 @@
     if (next === pageUrl) return;
     pageUrl = next;
     seen.clear();
+    lastPageCaptions = '[]';
     enqueue(document);
   }
   window.navigation?.addEventListener('navigatesuccess', checkPage);

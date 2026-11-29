@@ -1,0 +1,28 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>ReelCatch settings</title><link rel="stylesheet" href="panel.css"><link rel="stylesheet" href="options.css"><script type="module" src="options.js"></script></head>
+<body><main><header><img src="icons/48.png" width="38" height="38" alt=""><div><h1>ReelCatch settings</h1></div></header>
+<form id="preferences">
+  <section><h2>Downloads</h2><div class="grid">
+    <label>Default output<select id="format"></select></label><label>Preferred stream quality<select id="quality"></select></label>
+    <label>Simultaneous downloads<select id="parallel"></select></label><label>Downloads subfolder<input id="folder" placeholder="Videos / leave blank for Downloads"></label>
+    <label class="wide">Filename template<input id="template" maxlength="180" required><small>Use {title}, {site}, {date}, {time}, {format}, {quality}, or a site rule’s {selector}.</small></label>
+    <label class="check"><input type="checkbox" id="save-as">Ask where to save each file</label>
+    <label class="check"><input type="checkbox" id="history">Keep history after Brave closes</label>
+    <label>Recent downloads to keep<select id="history-limit"></select></label>
+    <label class="check"><input type="checkbox" id="notifications">Notify when a download finishes or fails</label>
+    <label class="check wide"><input type="checkbox" id="context-menu">Show ReelCatch in the video right-click menu</label>
+  </div></section>
+  <section><h2>Audio and subtitles</h2><div class="grid">
+    <label>Preferred audio languages<input id="audio" placeholder="Original / default"><small>Language codes in priority order, e.g. en, ta.</small></label>
+    <label>Preferred subtitle languages<input id="subtitles" placeholder="Source default"><small>Use the same language codes or choose a track per download.</small></label>
+    <label class="check wide"><input type="checkbox" id="embed">Include available subtitles in video exports</label>
+  </div></section>
+  <section><h2>Appearance</h2><div class="grid"><label>Theme<select id="theme"><option value="system">Match system</option><option value="light">Light</option><option value="dark">Dark</option></select></label>
+    <label>Sort detected media<select id="sort"><option value="streams">Streams first</option><option value="newest">Most recently found</option><option value="oldest">Oldest first</option><option value="size">Largest file first</option><option value="name">Name</option></select></label>
+    <label>Popup width<select id="popup-width"><option value="compact">Compact</option><option value="standard">Standard</option><option value="wide">Wide</option></select></label>
+    <label>Text size<select id="text-size"><option value="normal">Standard</option><option value="large">Large</option><option value="larger">Very large</option></select></label></div></section>
+  <section><div class="section-row"><h2>Site rules</h2><button class="secondary" type="button" id="add-rule">Add site rule</button></div>
+    <p class="help">Set a site's output, quality, subfolder or filename. The most specific matching hostname wins.</p><div id="rules"></div></section>
+  <div class="save-row"><button type="submit" class="primary">Save settings</button><span id="feedback" role="status"></span></div>
+  <div class="actions"><button class="text-button" type="button" id="export-prefs">Export settings</button><button class="text-button" type="button" id="import-prefs">Import settings</button><button class="text-button" type="button" id="reset">Restore defaults</button><input id="prefs-file" type="file" hidden accept=".json,application/json"></div>
+</form></main></body></html>
