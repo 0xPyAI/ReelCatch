@@ -1,0 +1,50 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+
+test("main-frame response metadata and early transfer updates survive worker event ordering", async () => {
+  const events = {};
+  const event = name => ({addListener(fn) { events[name] = fn; }});
+  let savedCatalog;
+  const catalogReady = new Promise(resolve => { savedCatalog = resolve; });
+  function area(onSet = () => {}) {
+    const values = {};
+    return {
+      async get(key) { return Object.hasOwn(values, key) ? {[key]: structuredClone(values[key])} : {}; },
+      async set(changes) { Object.assign(values, structuredClone(changes)); onSet(changes); }
+    };
+  }
+  const root = "chrome-extension://reelcatch-test/";
+  const local = area(), session = area(changes => savedCatalog(changes["media:7"]));
+  globalThis.chrome = {
+    runtime: {id: "reelcatch-test", getURL: path => root + path, getContexts: async () => [],
+      onInstalled: event("install"), onMessage: event("message")},
+    storage: {local, session}, action: {setBadgeText: async () => {}},
+    tabs: {onRemoved: event("remove")}, webRequest: {onHeadersReceived: event("headers")},
+    webNavigation: {onCommitted: event("navigate"), onHistoryStateUpdated: event("history")},
+    downloads: {onChanged: event("download")}, contextMenus: {onClicked: event("menu")}
+  };
+  try {
+    await import("../extension/background.js");
+    const url = "https://example.test/asset/42", documentId = "document";
+    events.headers({tabId: 7, type: "main_frame", method: "GET", statusCode: 200, url, responseHeaders: [
+      {name: "Content-Type", value: "video/webm"}, {name: "Content-Length", value: "4242"}
+    ]});
+    events.navigate({tabId: 7, frameId: 0, documentId, url, timeStamp: Date.now()});
+    const state = await catalogReady;
+    assert.equal(state.items.length, 1);
+    assert.equal(state.items[0].bytes, 4242);
+    assert.equal(state.items[0].ext, "webm");
+
+    await local.set({jobs: [{id: "queued", kind: "hls", status: "preparing", progress: 0}]});
+    const activity = {phase: "fetching", completed: 0, total: 1004, bytes: 24000};
+    const reply = await new Promise(resolve => events.message(
+      {type: "STREAM_PROGRESS", id: "queued", value: 0, activity},
+      {id: chrome.runtime.id, url: root + "offscreen.html"}, resolve
+    ));
+    assert.equal(reply.ok, true);
+    const {jobs} = await local.get("jobs");
+    assert.deepEqual(jobs[0].activity, activity);
+  } finally {
+    delete globalThis.chrome;
+  }
+});

@@ -1,0 +1,29 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>ReelCatch Video Downloader</title>
+  <link rel="stylesheet" href="panel.css">
+  <script type="module" src="panel.js"></script>
+</head>
+<body>
+  <main>
+    <header>
+      <img src="icons/48.png" width="36" height="36" alt="">
+      <div class="identity"><h1>ReelCatch</h1><div id="site">Current tab</div></div>
+      <button type="button" class="icon-button" id="side" aria-label="Open in side panel" title="Open in side panel"><span class="side-icon" aria-hidden="true"></span></button>
+    </header>
+    <nav aria-label="Media and downloads">
+      <button id="media-tab" aria-pressed="true" type="button">On this page <span class="count" id="media-count">0</span></button>
+      <button id="jobs-tab" aria-pressed="false" type="button">Downloads <span class="count" id="job-count" hidden>0</span></button>
+    </nav>
+    <section id="media-view" aria-label="Detected media">
+      <div id="media-list"></div>
+      <div class="footer"><button type="button" class="text-button" id="scan">Scan again</button></div>
+    </section>
+    <section id="jobs-view" aria-label="Download activity" hidden><div id="jobs-list"></div></section>
+    <p id="notice" role="status" aria-live="polite" hidden></p>
+  </main>
+</body>
+</html>

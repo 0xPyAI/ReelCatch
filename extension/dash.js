@@ -1,0 +1,440 @@
+import {
+  BlobSource, EncodedAudioPacketSource, EncodedPacketSink, EncodedVideoPacketSource,
+  Input, MP4, Mp4OutputFormat, Output, StreamTarget,
+} from './vendor/mediabunny.mjs';
+
+const MAX_MANIFEST_BYTES = 2 * 1024 * 1024;
+const MAX_SEGMENTS = 30000;
+const MAX_REPRESENTATIONS = 256;
+const MAX_URL_LENGTH = 16384;
+const MAX_SEGMENT_URL_CHARS = 16 * 1024 * 1024;
+const addressing = new Set(['SegmentBase', 'SegmentList', 'SegmentTemplate']);
+
+function children(node, name) {
+  return Array.from(node.children).filter(child => child.localName === name);
+}
+
+function attr(nodes, name, fallback = null) {
+  for (const node of nodes) {
+    if (node.hasAttribute(name)) return node.getAttribute(name);
+  }
+  return fallback;
+}
+
+function nearestChildren(nodes, name) {
+  for (const node of nodes) {
+    const elements = children(node, name);
+    if (elements.length) return elements;
+  }
+  return [];
+}
+
+function httpUrl(value, base) {
+  if (value.length > MAX_URL_LENGTH) throw new Error('A DASH media address is too long.');
+  const url = new URL(value, base);
+  if (url.href.length > MAX_URL_LENGTH) throw new Error('A DASH media address is too long.');
+  if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password) {
+    throw new Error('DASH requires HTTP or HTTPS media addresses without embedded credentials.');
+  }
+  return url.href;
+}
+
+async function request(url, signal, headers) {
+  const response = await fetch(url, { signal, headers, credentials: 'omit', referrerPolicy: 'no-referrer' });
+  if (!response.ok || !response.body) {
+    await response.body?.cancel();
+    throw new Error('DASH request failed (HTTP ' + response.status + ').');
+  }
+  return response;
+}
+
+async function readManifest(url, signal) {
+  const response = await request(httpUrl(url), signal);
+  const reader = response.body.getReader();
+  const parts = [];
+  let size = 0;
+  try {
+    for (;;) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      size += value.byteLength;
+      if (size > MAX_MANIFEST_BYTES) throw new Error('The DASH manifest exceeds the 2 MiB limit.');
+      parts.push(value);
+    }
+  } finally {
+    await reader.cancel().catch(() => {});
+    reader.releaseLock();
+  }
+  const xml = await new Blob(parts).text();
+  if (/<!DOCTYPE\b/i.test(xml)) throw new Error('DASH manifests with document types are unsupported.');
+  const doc = new DOMParser().parseFromString(xml, 'application/xml');
+  const mpd = doc.documentElement;
+  if (mpd.localName !== 'MPD' || doc.getElementsByTagNameNS('*', 'parsererror').length) {
+    throw new Error('The server did not return a valid DASH manifest.');
+  }
+  if (mpd.getAttribute('type') === 'dynamic') {
+    throw new Error('This is a live DASH stream. Select a finished video.');
+  }
+  if (doc.getElementsByTagNameNS('*', 'ContentProtection').length) {
+    throw new Error('This DASH manifest declares protected media.');
+  }
+  const periods = children(mpd, 'Period');
+  if (periods.length !== 1) throw new Error('Only single-period DASH videos are supported.');
+  const period = periods[0];
+  const mpdDuration = seconds(mpd.getAttribute('mediaPresentationDuration'));
+  const periodStart = seconds(period.getAttribute('start')) ?? 0;
+  const duration = seconds(period.getAttribute('duration')) ?? (mpdDuration === null ? null : mpdDuration - periodStart);
+  const tracks = [];
+  const declared = new Set();
+  if (doc.getElementsByTagNameNS('*', 'Representation').length > MAX_REPRESENTATIONS) {
+    throw new Error('This DASH manifest contains too many representations.');
+  }
+  for (const [setIndex, set] of children(period, 'AdaptationSet').entries()) {
+    const main = children(set, 'Role').some(role => role.getAttribute('value') === 'main');
+    for (const [repIndex, rep] of children(set, 'Representation').entries()) {
+      const nodes = [rep, set, period, mpd];
+      const mime = (attr(nodes, 'mimeType', '')).toLowerCase();
+      const kind = attr(nodes, 'contentType') || mime.split('/')[0];
+      if (kind !== 'video' && kind !== 'audio') continue;
+      declared.add(kind);
+      if (mime && !['video/mp4', 'audio/mp4', 'application/mp4'].includes(mime)) continue;
+      const setId = set.getAttribute('id') ?? setIndex;
+      const repId = rep.getAttribute('id') ?? repIndex;
+      tracks.push({
+        id: JSON.stringify([kind, setId, repId]), nodes, kind, main,
+        setIndex, height: Number(attr(nodes, 'height')), bandwidth: Number(rep.getAttribute('bandwidth')),
+        codecs: attr(nodes, 'codecs', ''),
+      });
+    }
+  }
+  const video = tracks.filter(track => track.kind === 'video');
+  const audio = tracks.filter(track => track.kind === 'audio');
+  if (!video.length && declared.has('video')) throw new Error('This DASH video has no MP4 video representation.');
+  if (!video.length && !audio.length) throw new Error('This DASH manifest has no supported MP4 media.');
+  audio.sort((a, b) => Number(b.main) - Number(a.main) || a.setIndex - b.setIndex || b.bandwidth - a.bandwidth);
+  video.sort((a, b) => b.height - a.height || b.bandwidth - a.bandwidth);
+  return { choices: video.length ? video : audio, audio, hasAudio: declared.has('audio'), duration, base: response.url };
+}
+
+function seconds(value) {
+  if (!value) return null;
+  const match = /^P(?:(\d+(?:\.\d+)?)D)?(?:T(?:(\d+(?:\.\d+)?)H)?(?:(\d+(?:\.\d+)?)M)?(?:(\d+(?:\.\d+)?)S)?)?$/.exec(value);
+  if (!match || !match.slice(1).some(Boolean)) throw new Error('Unsupported DASH duration.');
+  const [, days, hours, minutes, secs] = match;
+  return Number(days || 0) * 86400 + Number(hours || 0) * 3600 + Number(minutes || 0) * 60 + Number(secs || 0);
+}
+
+function integer(value, label, min = 0) {
+  const n = Number(value);
+  if (value === null || !/^-?\d+$/.test(String(value)) || !Number.isSafeInteger(n) || n < min) {
+    throw new Error('Invalid DASH ' + label + '.');
+  }
+  return n;
+}
+
+export async function inspectDash(url, signal) {
+  const { choices } = await readManifest(url, signal);
+  return choices.map(({ id, kind, height, bandwidth, codecs }) => {
+    const quality = kind === 'audio' ? 'Audio' : height > 0 ? height + 'p' : 'Video';
+    const codec = codecs.split(/[.,]/)[0];
+    const bitrate = bandwidth > 0 ? Math.round(bandwidth / 1000) + ' kb/s' : '';
+    return { id, label: [quality, codec, bitrate].filter(Boolean).join(' · ') };
+  });
+}
+
+function expandTemplate(template, values) {
+  if (template.length > MAX_URL_LENGTH) throw new Error('The DASH URL template is too long.');
+  let addedLength = 0;
+  return template.replace(/\$\$|\$([^$]+)\$|\$/g, (token, field) => {
+    if (token === '$$') return '$';
+    const match = /^(RepresentationID|Bandwidth|Number|Time)(?:%0(\d{1,2})d)?$/.exec(field ?? '');
+    if (!match || values[match[1]] == null) throw new Error('Unsupported or missing DASH template variable.');
+    const width = Number(match[2] || 0);
+    if (width > 20 || (width && match[1] === 'RepresentationID')) throw new Error('Unsupported DASH template format.');
+    const value = String(values[match[1]]).padStart(width, '0');
+    addedLength += value.length;
+    if (addedLength > MAX_URL_LENGTH) throw new Error('A DASH media address is too long.');
+    return value;
+  });
+}
+
+function segment(url, base, range = null) {
+  const ref = { url: httpUrl(url, base), range: null };
+  if (range !== null) {
+    const match = /^(\d+)-(\d+)$/.exec(range);
+    if (!match) throw new Error('Invalid DASH byte range.');
+    const start = integer(match[1], 'range start');
+    const end = integer(match[2], 'range end', start);
+    ref.range = { start, end };
+  }
+  return ref;
+}
+
+function templateSegments(nodes, rep, base, periodDuration, scale, offset) {
+  const media = attr(nodes, 'media');
+  if (!media) throw new Error('DASH segment template has no media URL.');
+  const initial = attr(nodes, 'initialization');
+  const values = { RepresentationID: rep.getAttribute('id'), Bandwidth: rep.getAttribute('bandwidth') };
+  const result = initial ? [segment(expandTemplate(initial, values), base)] : [];
+  const initElement = nearestChildren(nodes, 'Initialization')[0];
+  if (!initial && initElement) result.push(segment(initElement.getAttribute('sourceURL') || base, base, initElement.getAttribute('range')));
+  let totalLength = 0;
+  const start = integer(attr(nodes, 'startNumber', 1), 'start number');
+  const endAttr = attr(nodes, 'endNumber');
+  const end = endAttr === null ? null : integer(endAttr, 'end number', start);
+  let number = start;
+  function append(firstTime, duration, count) {
+    if (!Number.isSafeInteger(count) || count < 1 || number - start + count > MAX_SEGMENTS) {
+      throw new Error('DASH segment count is invalid or exceeds the supported limit.');
+    }
+    for (let i = 0; i < count; i++) {
+      const time = firstTime + i * duration;
+      if (!Number.isSafeInteger(time) || !Number.isSafeInteger(number) || (end !== null && number > end)) {
+        throw new Error('The DASH segment timeline is out of range.');
+      }
+      const ref = segment(expandTemplate(media, { ...values, Number: number++, Time: time }), base);
+      totalLength += ref.url.length;
+      if (totalLength > MAX_SEGMENT_URL_CHARS) throw new Error('This DASH segment index exceeds the supported size.');
+      result.push(ref);
+    }
+  }
+  const timeline = nearestChildren(nodes, 'SegmentTimeline')[0];
+  if (timeline) {
+    const entries = children(timeline, 'S');
+    if (!entries.length) throw new Error('The DASH timeline is empty.');
+    let time = 0;
+    for (const [index, entry] of entries.entries()) {
+      if (entry.hasAttribute('n') || entry.hasAttribute('k')) throw new Error('Unsupported DASH timeline numbering.');
+      time = integer(attr([entry], 't', time), 'segment start');
+      const duration = integer(entry.getAttribute('d'), 'segment duration', 1);
+      const repeat = integer(attr([entry], 'r', 0), 'segment repeat', -1);
+      let count = repeat + 1;
+      if (repeat === -1) {
+        const next = entries[index + 1];
+        if (next) {
+          count = Math.ceil((integer(next.getAttribute('t'), 'next segment start') - time) / duration);
+        } else if (end !== null) {
+          count = end - number + 1;
+        } else if (periodDuration !== null) {
+          count = Math.ceil((offset + periodDuration * scale - time) / duration);
+        }
+      }
+      append(time, duration, count);
+      time += duration * count;
+    }
+  } else {
+    const duration = integer(attr(nodes, 'duration'), 'segment duration', 1);
+    if (end === null && periodDuration === null) throw new Error('The DASH manifest has no segment count or duration.');
+    const delta = Number(attr(nodes, 'eptDelta', 0));
+    if (delta !== 0) throw new Error('DASH templates with eptDelta offsets are unsupported.');
+    const count = end === null ? Math.ceil(periodDuration * scale / duration) : end - start + 1;
+    append(offset, duration, count);
+  }
+  return result;
+}
+
+function plan(track, manifest) {
+  let base = manifest.base;
+  let hasBase = false;
+  let levels = [];
+  for (const node of track.nodes.slice().reverse()) {
+    const url = children(node, 'BaseURL')[0]?.textContent.trim();
+    if (url) {
+      base = httpUrl(url, base);
+      hasBase = true;
+    }
+    const address = Array.from(node.children).find(child => addressing.has(child.localName));
+    if (!address) continue;
+    if (levels[0]?.localName !== address.localName) levels = [];
+    levels.unshift(address);
+  }
+  const scale = integer(attr(levels, 'timescale', 1), 'timescale', 1);
+  const offset = integer(attr(levels, 'presentationTimeOffset', 0), 'presentation time offset');
+  const mode = levels[0]?.localName;
+  let segments;
+  if (mode === 'SegmentTemplate') {
+    segments = templateSegments(levels, track.nodes[0], base, manifest.duration, scale, offset);
+  } else if (mode === 'SegmentList') {
+    const init = nearestChildren(levels, 'Initialization')[0];
+    const urls = nearestChildren(levels, 'SegmentURL');
+    if (!urls.length || urls.length > MAX_SEGMENTS) throw new Error('Unsupported DASH segment list length.');
+    segments = init ? [segment(init.getAttribute('sourceURL') || base, base, init.getAttribute('range'))] : [];
+    let totalLength = 0;
+    for (const node of urls) {
+      const ref = segment(node.getAttribute('media') || base, base, node.getAttribute('mediaRange'));
+      totalLength += ref.url.length;
+      if (totalLength > MAX_SEGMENT_URL_CHARS) throw new Error('This DASH segment index exceeds the supported size.');
+      segments.push(ref);
+    }
+  } else {
+    if (!hasBase) throw new Error('The DASH representation has no media URL.');
+    const init = nearestChildren(levels, 'Initialization')[0]?.getAttribute('sourceURL');
+    if (init && httpUrl(init, base) !== base) throw new Error('DASH SegmentBase with a separate initializer is unsupported.');
+    segments = [segment(base, base)];
+  }
+  return { segments, offset: offset / scale };
+}
+
+async function stageTrack(directory, name, trackPlan, signal, onProgress, onTransfer) {
+  const file = await directory.getFileHandle(name, { create: true });
+  const writable = await file.createWritable();
+  try {
+    for (const [i, { url, range }] of trackPlan.segments.entries()) {
+      signal?.throwIfAborted();
+      const headers = range ? { Range: 'bytes=' + range.start + '-' + range.end } : undefined;
+      const response = await request(url, signal, headers);
+      const reader = response.body.getReader();
+      try {
+        const expectedRange = range && (range.start + '-' + range.end);
+        const returnedRange = /^bytes (\d+-\d+)\/(?:\d+|\*)$/i.exec(response.headers.get('content-range') || '');
+        if (range && (response.status !== 206 || returnedRange?.[1] !== expectedRange)) {
+          throw new Error('The media server did not honor the DASH byte range.');
+        }
+        if (!range && response.status === 206) throw new Error('The media server returned an incomplete DASH resource.');
+        const length = range ? range.end - range.start + 1 : Number(response.headers.get('content-length'));
+        let received = 0;
+        for (;;) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          received += value.byteLength;
+          onTransfer(value.byteLength, 0);
+          if (range && received > length) throw new Error('The server exceeded the DASH byte range.');
+          await writable.write(value);
+          if (length > 0) onProgress((i + Math.min(received / length, 1)) / trackPlan.segments.length);
+        }
+        if (!received || (range && received !== length)) throw new Error('A DASH media segment was incomplete.');
+        onTransfer(0, 1);
+        onProgress((i + 1) / trackPlan.segments.length);
+      } finally {
+        await reader.cancel().catch(() => {});
+        reader.releaseLock();
+      }
+    }
+    await writable.close();
+  } catch (error) {
+    await writable.abort().catch(() => {});
+    throw error;
+  }
+  return new Input({ formats: [MP4], source: new BlobSource(await file.getFile()) });
+}
+
+async function outputTrack(output, track, offset) {
+  const codec = await track.getCodec();
+  const decoderConfig = await track.getDecoderConfig();
+  if (!codec || !decoderConfig || !output.format.getSupportedCodecs().includes(codec)) {
+    throw new Error('The selected DASH track uses an unsupported MP4 codec.');
+  }
+  const video = track.isVideoTrack();
+  const source = video ? new EncodedVideoPacketSource(codec) : new EncodedAudioPacketSource(codec);
+  const metadata = { decoderConfig, languageCode: await track.getLanguageCode() };
+  if (video) {
+    metadata.transformationMatrix = await track.getTransformationMatrix();
+    output.addVideoTrack(source, metadata);
+  } else {
+    output.addAudioTrack(source, metadata);
+  }
+  const packets = new EncodedPacketSink(track).packets();
+  return { packets, source, offset, next: null, written: 0 };
+}
+
+async function mux(output, tracks, duration, signal, onProgress) {
+  await output.start();
+  for (const track of tracks) track.next = await track.packets.next();
+  for (;;) {
+    signal?.throwIfAborted();
+    const remaining = tracks.filter(track => !track.next.done);
+    if (!remaining.length) break;
+    // Keep separate elementary streams interleaved while preserving each stream's decode order.
+    const track = remaining.reduce((a, b) =>
+      a.next.value.timestamp - a.offset <= b.next.value.timestamp - b.offset ? a : b);
+    const packet = track.next.value;
+    const time = packet.timestamp - track.offset;
+    await track.source.add(track.offset ? packet.clone({ timestamp: time }) : packet);
+    track.written++;
+    if (duration > 0) onProgress(Math.min(0.99, Math.max(0, time / duration)));
+    track.next = await track.packets.next();
+    if (track.next.done) track.source.close();
+  }
+  if (tracks.some(track => !track.written)) throw new Error('A DASH track contained no media samples.');
+  await output.finalize();
+}
+
+export async function saveDash(url, choiceId, writable, { signal, onProgress = () => {}, onActivity } = {}) {
+  const manifest = await readManifest(url, signal);
+  const selected = choiceId && choiceId !== 'best' && choiceId !== 'auto'
+    ? manifest.choices.find(track => track.id === choiceId) : manifest.choices[0];
+  if (!selected) throw new Error('That DASH quality is no longer available. Refresh the quality list.');
+  const selectedPlan = plan(selected, manifest);
+  const root = await navigator.storage.getDirectory();
+  const tempName = 'dash-input-' + crypto.randomUUID();
+  const directory = await root.getDirectoryHandle(tempName, { create: true });
+  const inputs = [];
+  const tracks = [];
+  let output;
+  let reported = -1;
+  // An MP4 representation can already include its soundtrack even when the manifest lists external audio.
+  const activity = {
+    phase: 'fetching',
+    completed: 0,
+    total: selected.kind === 'video' && manifest.hasAudio ? 0 : selectedPlan.segments.length,
+    bytes: 0,
+  };
+  let nextActivity = 0;
+  function publishActivity(force = false) {
+    if (!onActivity) return;
+    const now = performance.now();
+    if (!force && now < nextActivity) return;
+    nextActivity = now + 200;
+    onActivity({ ...activity });
+  }
+  function recordTransfer(bytes, completed) {
+    activity.bytes += bytes;
+    activity.completed += completed;
+    publishActivity();
+  }
+  function progress(value) {
+    if (value >= reported + 0.002 || value === 1) {
+      reported = value;
+      onProgress(value);
+    }
+  }
+  try {
+    publishActivity(true);
+    const input = await stageTrack(directory, 'primary', selectedPlan, signal, value => progress(value * 0.55), recordTransfer);
+    inputs.push(input);
+    output = new Output({ format: new Mp4OutputFormat({ fastStart: false }), target: new StreamTarget(writable, { chunked: true }) });
+    const video = await input.getPrimaryVideoTrack();
+    let audio = await input.getPrimaryAudioTrack();
+    let audioOffset = selectedPlan.offset;
+    if (selected.kind === 'video') {
+      if (!video) throw new Error('The selected DASH video track is missing.');
+      tracks.push(await outputTrack(output, video, selectedPlan.offset));
+      if (!audio && manifest.hasAudio) {
+        if (!manifest.audio.length) throw new Error('The DASH soundtrack has no supported MP4 representation.');
+        const audioPlan = plan(manifest.audio[0], manifest);
+        activity.total = selectedPlan.segments.length + audioPlan.segments.length;
+        publishActivity(true);
+        const audioInput = await stageTrack(directory, 'audio', audioPlan, signal, value => progress(0.55 + value * 0.25), recordTransfer);
+        inputs.push(audioInput);
+        audio = await audioInput.getPrimaryAudioTrack();
+        if (!audio) throw new Error('The DASH soundtrack is missing.');
+        audioOffset = audioPlan.offset;
+      }
+    } else if (!audio) {
+      throw new Error('The selected DASH audio track is missing.');
+    }
+    if (audio) tracks.push(await outputTrack(output, audio, audioOffset));
+    if (!activity.total) activity.total = selectedPlan.segments.length;
+    publishActivity(true);
+    activity.phase = 'assembling';
+    publishActivity(true);
+    progress(0.8);
+    await mux(output, tracks, manifest.duration, signal, value => progress(0.8 + value * 0.2));
+    progress(1);
+  } finally {
+    for (const track of tracks) await track.packets.return().catch(() => {});
+    if (output && output.state !== 'finalized') await output.cancel().catch(() => {});
+    for (const input of inputs) input.dispose();
+    await root.removeEntry(tempName, { recursive: true }).catch(() => {});
+  }
+}

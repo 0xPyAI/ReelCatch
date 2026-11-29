@@ -1,0 +1,35 @@
+{
+  "manifest_version": 3,
+  "name": "ReelCatch Video Downloader",
+  "short_name": "ReelCatch",
+  "version": "1.1.0",
+  "minimum_chrome_version": "127",
+  "description": "Find media in the current tab and save video files, HLS, and DASH streams to your Downloads folder.",
+  "icons": {
+    "16": "icons/16.png",
+    "32": "icons/32.png",
+    "48": "icons/48.png",
+    "128": "icons/128.png"
+  },
+  "action": {
+    "default_title": "ReelCatch Video Downloader",
+    "default_popup": "panel.html",
+    "default_icon": {"16": "icons/16.png", "32": "icons/32.png", "48": "icons/48.png", "128": "icons/128.png"}
+  },
+  "background": {"service_worker": "background.js", "type": "module"},
+  "side_panel": {"default_path": "panel.html?view=side"},
+  "permissions": ["webRequest", "webNavigation", "downloads", "storage", "offscreen", "contextMenus", "scripting", "sidePanel"],
+  "host_permissions": ["http://*/*", "https://*/*"],
+  "content_scripts": [{
+    "matches": ["http://*/*", "https://*/*"],
+    "js": ["scan.js"],
+    "all_frames": true,
+    "run_at": "document_idle"
+  }],
+  "commands": {
+    "_execute_action": {
+      "suggested_key": {"default": "Alt+Shift+V"},
+      "description": "Open ReelCatch"
+    }
+  }
+}

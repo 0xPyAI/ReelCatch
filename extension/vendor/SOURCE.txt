@@ -1,0 +1,2 @@
+Mediabunny 1.66.5 is distributed under MPL-2.0.
+Source for the bundled file is available at https://registry.npmjs.org/mediabunny/-/mediabunny-1.66.5.tgz

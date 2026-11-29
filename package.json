@@ -1,0 +1,13 @@
+{
+  "name": "reelcatch-for-brave",
+  "version": "1.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "vendor": "node scripts/vendor.mjs",
+    "test": "node --test"
+  },
+  "devDependencies": {
+    "mediabunny": "1.66.5"
+  }
+}
