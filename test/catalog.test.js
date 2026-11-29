@@ -1,6 +1,52 @@
 import assert from "node:assert/strict";
 import {test} from "node:test";
 import {normalizeSettings} from "../extension/preferences.js";
+import {downloadSource, mediaCatalog, renditionChoices} from "../extension/catalog.js";
+
+const base = "https://video.twimg.com/amplify_video/1234567/pl/";
+const master = {id:"master", kind:"hls", url:base+"playlist.m3u8?tag=29&variant_version=1"};
+const high = {id:"high", kind:"hls", url:base+"avc1/996x1170/large.m3u8", poster:"https://example.test/cover.jpg"};
+const low = {id:"low", kind:"hls", url:base+"avc1/480x562/small.m3u8?tag=1"};
+const audio = {id:"audio", kind:"hls", url:base+"mp4a/128000/sound.m3u8"};
+
+test("one X video keeps a stable card and its master in either discovery order", () => {
+  const alone = mediaCatalog([high]).items[0];
+  for (const raw of [[master, high, audio, low], [low, audio, high, master]]) {
+    const {items, byId} = mediaCatalog(raw);
+    assert.equal(items.length, 1);
+    assert.equal(items[0].id, alone.id);
+    for (const source of raw) assert.equal(byId.get(source.id), items[0]);
+    assert.equal(items[0].url, master.url);
+    assert.equal(items[0].poster, high.poster);
+    const selected = downloadSource(items[0], {choice:"v-1-562-170363",qualityHeight:720});
+    assert.equal(selected.item.url, master.url);
+    assert.equal(selected.options.choice, "v-1-562-170363");
+  }
+  const other = {...master, id:"other", url:master.url.replace("1234567", "1234568"), poster:high.poster};
+  const thirdParty = {...high, id:"external", url:high.url.replace("video.twimg.com", "video.twimg.com.example.test")};
+  const unrelated = {...high, id:"storyboard", url:base+"storyboards/996x1170/stills.m3u8"};
+  assert.equal(mediaCatalog([master, high, other, thirdParty, unrelated]).items.length, 4);
+  const legacy = [master, high].map(s => ({...s, url:s.url.replace("amplify_video/1234567/pl", "ext_tw_video/1234567/pu/pl")}));
+  assert.equal(mediaCatalog(legacy).items.length, 1);
+  assert.equal(mediaCatalog([master, ...legacy]).items.length, 2);
+});
+
+test("X renditions remain selectable without a master and retain current URL parameters", () => {
+  const updated = {...low, id:"new-low", url:low.url.replace("tag=1","tag=2")};
+  const [card] = mediaCatalog([updated, audio, low, high]).items;
+  const choices = renditionChoices(card);
+  assert.equal(card.url, high.url);
+  assert.deepEqual(choices.map(q => q.label), ["996 × 1170 · avc1","480 × 562 · avc1","Audio · 128 kbps"]);
+  assert.equal(downloadSource(card, {choice:"auto",qualityHeight:720}).item.url, updated.url);
+  assert.equal(downloadSource(card, {choice:"auto",qualityHeight:144}).item.url, updated.url);
+  const selected = downloadSource(card, {choice:choices[1].id});
+  assert.equal(selected.options.choice, "auto");
+  assert.equal(selected.item.url, updated.url);
+  assert.equal(downloadSource(card, {choice:choices[2].id}).item.url, audio.url);
+  const [withMaster] = mediaCatalog([master, updated, high]).items;
+  assert.equal(downloadSource(withMaster, {choice:choices[1].id}).item.url, updated.url);
+  assert.throws(() => downloadSource(card,{choice:"observed/missing"}), /quality has changed/);
+});
 
 function storage() {
   const data = {};
@@ -17,7 +63,7 @@ test("detected sources, selection and pasted batches keep all entries and associ
   const root = "chrome-extension://test/", events = {};
   const event = name => ({addListener(listener) { events[name] = listener; }});
   const local = storage(), session = storage(), page = {id: 3, url: "https://example.test/gallery"};
-  let target;
+  let target, badge;
   globalThis.chrome = {
     runtime: {id: "test", getURL: path => root + path, getContexts: async () => [], onInstalled: event("install"), onMessage: event("message")},
     storage: {local, session, onChanged: event("store")}, downloads: {onChanged: event("download"), download: () => new Promise(() => {})},
@@ -25,7 +71,7 @@ test("detected sources, selection and pasted batches keep all entries and associ
       target = {id, message, frame};
       return {pictures: ["javascript:invalid", "data:text/html,invalid", "https://example.test/still.jpg"]};
     }},
-    action: {setBadgeText: async () => {}}, contextMenus: {onClicked: event("menu")}, commands: {onCommand: event("key")},
+    action: {setBadgeText: async ({text}) => { badge = text; }}, contextMenus: {onClicked: event("menu")}, commands: {onCommand: event("key")},
     webNavigation: {onCommitted: event("committed"), onHistoryStateUpdated: event("history")}, webRequest: {onHeadersReceived: event("headers")}
   };
   t.after(() => { delete globalThis.chrome; });
@@ -62,4 +108,19 @@ test("detected sources, selection and pasted batches keep all entries and associ
   assert.equal(normalizeSettings({maxConcurrent: 9}).maxConcurrent, 9);
   assert.equal(normalizeSettings({}).historyLimit, 0);
   assert.equal(normalizeSettings({historyLimit: 40}).historyLimit, 40);
+
+  const countBefore = (await send({type:"LIST"})).length;
+  await send({type:"DISCOVER", items:[high]}, document);
+  const [beforeMaster] = await send({type:"LIST"});
+  await send({type:"DISCOVER", items:[master]}, document);
+  const cards = await send({type:"LIST"});
+  assert.equal(cards.length, countBefore + 1);
+  assert.equal(badge, String(cards.length));
+  assert.equal(cards[0].id, beforeMaster.id);
+  assert.equal(cards[0].url, master.url);
+  const raw = (await session.get("media:3"))["media:3"].items.filter(i => i.url === high.url || i.url === master.url);
+  const batch = await send({type:"BATCH", ids:[...raw.map(i => i.id), cards[0].id]});
+  assert.equal(batch.length, 1);
+  const key = "recipe:" + batch[0];
+  assert.equal((await session.get(key))[key].item.url, master.url);
 });

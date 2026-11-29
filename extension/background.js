@@ -2,6 +2,7 @@ import { classifyMedia, fromResponse } from "./discovery.js";
 import { downloadPath, hostOf, normalizeOptions, outputDetails, readSettings, siteSettings } from "./preferences.js";
 import { createJobs } from "./jobs.js";
 import { sessionFor } from "./media-request.js";
+import { downloadSource, mediaCatalog, renditionChoices } from "./catalog.js";
 
 const httpPages = ["http://*/*", "https://*/*"];
 const panelUrl = chrome.runtime.getURL("panel.html");
@@ -38,7 +39,8 @@ async function readCatalog(id) {
 
 async function storeCatalog(id, state) {
   await chrome.storage.session.set({[catalogKey(id)]: state});
-  await chrome.action.setBadgeText({tabId: id, text: state.items.length ? String(state.items.length) : ""}).catch(() => {});
+  const count = mediaCatalog(state.items).items.length;
+  await chrome.action.setBadgeText({tabId: id, text: count ? String(count) : ""}).catch(() => {});
 }
 
 function captionSources(value) {
@@ -156,16 +158,17 @@ function withCaptions(item, state) {
 
 async function getItem(tabId, itemId) {
   const state = await readCatalog(tabId);
-  return withCaptions(state.items.find(item => item.id === itemId), state);
+  return withCaptions(mediaCatalog(state.items).byId.get(itemId), state);
 }
 
 async function pageArtwork(tabId, itemId) {
   const state = await readCatalog(tabId);
-  const item = state.items.find(source => source.id === itemId);
+  const catalog = mediaCatalog(state.items);
+  const item = catalog.byId.get(itemId);
   if (!item) return [];
   const frame = item.frame || "frame-0";
   const target = frame.startsWith("frame-") ? {frameId: Number(frame.slice(6))} : {documentId: frame};
-  const soleStream = item.kind !== "file" && !state.items.some(source =>
+  const soleStream = item.kind !== "file" && !catalog.items.some(source =>
     source.id !== item.id && source.kind !== "file" && (source.frame || "frame-0") === frame);
   const result = await chrome.tabs.sendMessage(tabId, {type: "PREVIEW_ART", url: item.url, soleStream}, target).catch(() => null);
   return (Array.isArray(result?.pictures) ? result.pictures : []).slice(0, 3).map(art => {
@@ -206,10 +209,10 @@ async function pageContext(tabId) {
   return Number.isInteger(tabId) ? chrome.tabs.get(tabId).catch(() => ({})) : {};
 }
 
-async function makeRecipe(item, input, settings, tab, pageText) {
-  const site = hostOf(mediaUrl(tab.url)) || hostOf(item.url);
+async function makeRecipe(card, input, settings, tab, pageText) {
+  const site = hostOf(mediaUrl(tab.url)) || hostOf(card.url);
   const prefs = siteSettings(settings, site);
-  const options = normalizeOptions(input, prefs);
+  const {item, options} = downloadSource(card, normalizeOptions(input, prefs));
   options.sessionOrigin = sessionFor(tab.url, item.url, prefs.sessionMedia);
   if (options.intent === "record" && item.kind !== "hls") throw new Error("Live recording requires an HLS source.");
   let selectedText = "";
@@ -260,7 +263,7 @@ function manualItems(value, hint) {
 
 async function fromPanel(message) {
   const {type, tabId, itemId} = message;
-  if (type === "LIST") return (await readCatalog(tabId)).items;
+  if (type === "LIST") return mediaCatalog((await readCatalog(tabId)).items).items;
   if (type === "RESCAN_TAB") { await rescan(tabId); return true; }
   if (type === "PREVIEW_ART") return pageArtwork(tabId, itemId);
   if (type === "JOBS") return jobs.list();
@@ -278,8 +281,8 @@ async function fromPanel(message) {
     if (!ids.length) throw new Error("Select at least one source to download.");
     const tab = await pageContext(tabId);
     const state = await readCatalog(tabId);
-    const byId = new Map(state.items.map(item => [item.id, item]));
-    const items = ids.map(id => withCaptions(byId.get(id), state));
+    const {byId} = mediaCatalog(state.items);
+    const items = [...new Set(ids.map(id => byId.get(id)))].map(item => withCaptions(item, state));
     return addItems(items, {}, tab);
   }
   if (["INSPECT","DETAILS","SAVE"].includes(type)) {
@@ -290,7 +293,13 @@ async function fromPanel(message) {
     }
     if (type === "DETAILS") {
       const tab = await pageContext(tabId), prefs = siteSettings(await readSettings(), hostOf(tab.url));
-      return engine({action: "details", item, sessionOrigin: sessionFor(tab.url, item.url, prefs.sessionMedia)});
+      const details = await engine({action: "details", item, sessionOrigin: sessionFor(tab.url, item.url, prefs.sessionMedia)});
+      if (item.renditions?.length && (!item.hasMaster || details.qualityError)) {
+        const live = details.qualities.some(q => q.live);
+        details.qualities = renditionChoices(item);
+        if (live) for (const quality of details.qualities) quality.live = true;
+      }
+      return details;
     }
     return engine({action: "inspect", kind: item.kind, url: item.url});
   }
@@ -329,7 +338,8 @@ chrome.contextMenus.onClicked.addListener((info, tab) => {
   (async () => {
     const source = mediaUrl(info.srcUrl);
     const state = await readCatalog(tab.id);
-    let item = state.items.find(item => item.url === source);
+    const detected = state.items.find(item => item.url === source);
+    let item = detected && mediaCatalog(state.items).byId.get(detected.id);
     if (!item && source) {
       const format = classifyMedia(source);
       if (format) item = {id: crypto.randomUUID(), url: source, ...format};
@@ -351,7 +361,7 @@ chrome.storage.onChanged.addListener((changes, area) => {
 chrome.commands.onCommand.addListener(async (command, tab) => {
   if (command !== "save-first" || tab?.id == null) return;
   try {
-    const {items} = await readCatalog(tab.id);
+    const {items} = mediaCatalog((await readCatalog(tab.id)).items);
     const first = items.find(i => i.kind === "hls" || i.kind === "dash") || items[0];
     if (first) await addItems([await getItem(tab.id, first.id)], {}, tab);
     else await chrome.action.openPopup();

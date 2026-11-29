@@ -54,7 +54,7 @@ export function setupDialogs(send, showJobs, openPlayer, notify) {
       const data = await send("DETAILS", {itemId: item.id});
       if (!dialog.open || seq !== revision) return;
       for (const q of data.qualities) $("quality").add(new Option(q.label, q.id));
-      if (data.qualities.length === 1 && data.qualities[0].live && $("intent").value === "download") $("intent").value = "record";
+      if (data.qualities.length && data.qualities.every(q => q.live) && $("intent").value === "download") $("intent").value = "record";
       for (const t of data.audio) $("audio-track").add(new Option(t.label || t.language,t.language));
       for (const t of data.captions) $("captions").add(new Option(t.label || t.language || "Subtitle track", t.id));
       current.preferred = preferredCaption(data.captions,prefs.subtitleLanguage)?.id;

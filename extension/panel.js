@@ -1,6 +1,7 @@
 import { hostOf, normalizeSettings, readSettings, siteSettings } from "./preferences.js";
 import { setupDialogs } from "./panel-options.js";
 import { createPreviews } from "./previews.js";
+import { mediaCatalog } from "./catalog.js";
 
 const $ = id => document.getElementById(id);
 const isSide = new URLSearchParams(location.search).get("view") === "side";
@@ -361,7 +362,7 @@ chrome.storage.onChanged.addListener((changes, area) => {
   const catalog = area === "session" && changes["media:" + tab?.id];
   if (catalog) {
     listRevision++;
-    list = catalog.newValue?.items || [];
+    list = mediaCatalog(catalog.newValue?.items || []).items;
     if (!mediaFrame) mediaFrame = requestAnimationFrame(() => { mediaFrame = null; renderMedia(); });
   }
   if (area === "local" && changes.preferences) {
