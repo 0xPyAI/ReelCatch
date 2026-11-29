@@ -1,10 +1,10 @@
-# ReelCatch 2.0 and Video DownloadHelper
+# ReelCatch 2.1 and Video DownloadHelper
 
 Comparison checked on November 29, 2026 against the current Premium page, the publisher’s help center, the Chrome Web Store listing, and the installed Brave extension version 10.7.9.2.
 
 ## What the paid plan adds
 
-| Video DownloadHelper | ReelCatch 2.0 |
+| Video DownloadHelper | ReelCatch 2.1 |
 | --- | --- |
 | Direct-file downloads are unlimited on the free plan. The free allowance for advanced downloads starts at three, then permits one every two hours. Premium removes the timed restriction. | Direct files and supported HLS/DASH transfers have no timed or lifetime quota. The simultaneous-job setting controls local resource use. Additional jobs wait in the queue. |
 | Premium lists video subtitle support. The language guide describes selecting an available subtitle and soundtrack. | Select or prefer a language, embed an available text track, or save individual tracks as SRT or WebVTT. Separate exports can keep multiple languages alongside one video. |
@@ -16,6 +16,7 @@ The Premium page and the publisher’s restriction guide establish the plan boun
 
 | Area | Available now | Coverage limits |
 | --- | --- | --- |
+| Preview | Left-hand tile with a real poster or video frame, click-to-play previews for direct files, HLS and DASH, and a larger player with sound and seeking. | Sources that provide neither a playable track nor usable artwork show a media icon. |
 | Discovery | Current-tab badge, popup and side panel, embedded players and frames, media links and MIME, declared JSON-LD and social media metadata, rescan and right-click download. | Page-specific extractors vary between products. The publisher advertises 1,000+ sites. ReelCatch does not have a validated equivalent site catalog. |
 | VOD and live | Direct files, HLS, static MP4 DASH, selectable quality, separate A/V merge, and rolling HLS recording with a timer or manual finish. | Dynamic DASH, multi-period DASH, and HLS feeds containing only partial segments are outstanding formats. |
 | Audio and formats | MP3 and M4A audio extraction, MP4/MKV/WebM video export, eligible track copying, browser transcoding, clip start/end and preferred audio languages. | Encoding support varies by browser and hardware. Each audio-only export contains one selected soundtrack. |

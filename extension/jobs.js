@@ -24,8 +24,8 @@ export function createJobs(engine, release, privateContext = false) {
       const value = await fn(jobs);
       if (value === unchanged) return;
       const {historyLimit} = await readSettings();
-      const recent = jobs.filter(j => !pending(j)).slice(0, historyLimit);
-      const retained = jobs.filter(j => pending(j) || recent.includes(j));
+      const recent = historyLimit ? new Set(jobs.filter(j => !pending(j)).slice(0, historyLimit)) : null;
+      const retained = recent ? jobs.filter(j => pending(j) || recent.has(j)) : jobs;
       const local = retained.filter(j => !j.sessionOnly), ephemeral = retained.filter(j => j.sessionOnly);
       if (ephemeral.length || (await chrome.storage.session.get(sessionJobsKey))[sessionJobsKey]?.length) {
         await chrome.storage.session.set({[sessionJobsKey]: ephemeral});
@@ -44,17 +44,20 @@ export function createJobs(engine, release, privateContext = false) {
   async function add(recipes) {
     const ids = await edit(async jobs => {
       const inputs = {}, result = [];
-      let order = Math.max(Date.now(), ...jobs.map(j => j.order || j.createdAt || 0));
+      let order = jobs.reduce((max, j) => Math.max(max, j.order || j.createdAt || 0), Date.now());
+      const activeSources = new Map(jobs.filter(pending).map(job => [job.sourceKey, job.id]));
       for (const recipe of recipes) {
-        const duplicate = jobs.find(j => j.sourceKey === recipe.sourceKey && pending(j));
-        if (duplicate) { result.push(duplicate.id); continue; }
+        const duplicate = activeSources.get(recipe.sourceKey);
+        if (duplicate) { result.push(duplicate); continue; }
         const id = crypto.randomUUID();
         const {filename, process, sourceKey, site, sessionOnly, options, item} = recipe;
-        jobs.unshift({id, sourceKey, filename, process, site, sessionOnly: privateContext || sessionOnly, private: privateContext, withPage: !!recipe.pageUrl, kind: item.kind, intent: options.intent,
+        jobs.push({id, sourceKey, filename, process, site, sessionOnly: privateContext || sessionOnly, private: privateContext, withPage: !!recipe.pageUrl, kind: item.kind, intent: options.intent,
           status: "queued", createdAt: Date.now(), order: ++order, progress: 0});
+        activeSources.set(sourceKey, id);
         inputs[key(id)] = recipe;
         result.push(id);
       }
+      jobs.sort((a, b) => (b.order || b.createdAt || 0) - (a.order || a.createdAt || 0));
       if (Object.keys(inputs).length) await chrome.storage.session.set(inputs);
       return result;
     });

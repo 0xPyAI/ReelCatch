@@ -1,5 +1,6 @@
 import { hostOf, normalizeSettings, readSettings, siteSettings } from "./preferences.js";
 import { setupDialogs } from "./panel-options.js";
+import { createPreviews } from "./previews.js";
 
 const $ = id => document.getElementById(id);
 const isSide = new URLSearchParams(location.search).get("view") === "side";
@@ -7,8 +8,10 @@ document.documentElement.classList.toggle("side", isSide);
 $("side").hidden = isSide || !chrome.sidePanel?.open;
 let settings = normalizeSettings(), selecting = false, canOpenFiles = false, deleteTarget;
 const selected = new Set();
-const dialogs = setupDialogs(send, () => show("jobs"));
-let tab, windowId, mode = "media", jobs = [], list = [], listRevision = 0, jobRevision = 0, noticeTimer;
+const mediaRows = new Map();
+const previews = createPreviews(id => send("PREVIEW_ART", {itemId:id}), notify);
+const dialogs = setupDialogs(send, () => show("jobs"), id => mediaRows.get(id)?.preview.open(), notify);
+let tab, windowId, mode = "media", jobs = [], list = [], listRevision = 0, jobRevision = 0, noticeTimer, mediaFrame;
 
 function el(tag, cls, text) {
   const node = document.createElement(tag);
@@ -68,6 +71,8 @@ function readableBytes(n) {
 
 function duration(n) {
   const seconds = Math.floor(n);
+  if (seconds >= 3600) return [Math.floor(seconds / 3600), Math.floor(seconds % 3600 / 60), seconds % 60]
+    .map((part, index) => index ? String(part).padStart(2, "0") : part).join(":");
   return Math.floor(seconds / 60) + ":" + String(seconds % 60).padStart(2, "0");
 }
 
@@ -77,39 +82,49 @@ function basename(url) {
 }
 
 function mediaCard(item) {
-  const article = el("article"), actions = el("div", "actions"), url = new URL(item.url);
+  const url = new URL(item.url);
   const title = item.title || item.filename || basename(url) || tab?.title || "Media";
-  const meta = [url.hostname];
-  if (item.height) meta.push(Math.round(item.height) + "p");
-  if (item.duration) meta.push(duration(item.duration));
-  if (item.bytes) meta.push(readableBytes(item.bytes));
-  const isStream = item.kind !== "file";
-  heading(article, (isStream ? item.kind : item.ext).toUpperCase(), title, meta.join(" · "));
-  const prefs = siteSettings(settings, hostOf(tab?.url) || url.hostname);
-  if (selecting) {
-    const label = el("label", "check pick-source"), checkbox = el("input");
-    checkbox.type = "checkbox"; checkbox.checked = selected.has(item.id);
-    checkbox.onchange = () => { if (checkbox.checked) selected.add(item.id); else selected.delete(item.id); updateBatch(); };
-    label.append(checkbox, document.createTextNode("Select source")); article.prepend(label);
+  let row = mediaRows.get(item.id);
+  if (!row) {
+    const article = el("article", "source-card"), body = el("div", "source-info");
+    const preview = previews.create(item, title), image = el("div", "source-image");
+    const checkbox = el("input", "pick-source"); checkbox.type = "checkbox";
+    checkbox.onchange = () => {
+      if (checkbox.checked) selected.add(item.id); else selected.delete(item.id);
+      article.classList.toggle("selected", checkbox.checked); updateBatch();
+    };
+    image.append(preview.button, checkbox);
+    const name = el("h2"), format = el("span", "source-format"), facts = el("span", "source-facts"), meta = el("div", "source-meta");
+    meta.append(format, facts);
+    const download = button("", "primary quick-save", async () => { await send("SAVE", {itemId: item.id}); show("jobs"); });
+    const more = button("···", "more-source", () => {
+      previews.stop();
+      return dialogs.open(row.item, row.prefs, tab?.title);
+    });
+    more.setAttribute("aria-haspopup","dialog");
+    const actions = el("div", "source-actions"); actions.append(download, more);
+    body.append(name, meta, actions); article.append(image, body);
+    row = {article, preview, name, format, facts, checkbox, download, more};
+    mediaRows.set(item.id, row);
   }
-  const label = prefs.format !== "source" ? "Download " + prefs.format.toUpperCase() : isStream ? "Download MP4" : "Download";
-  const download = button(label, "primary", async () => { await send("SAVE", {itemId: item.id}); show("jobs"); });
-  download.setAttribute("aria-label", label + " — " + title);
-  actions.append(download, button("Options", "secondary", () => dialogs.open(item, prefs, tab?.title)));
-  if (!isStream) {
-    actions.append(button("Preview", "text-button", async node => {
-      const old = article.querySelector(".media-preview");
-      if (old) { old.pause(); old.removeAttribute("src"); old.load(); old.remove(); node.textContent = "Preview"; return; }
-      const media = el(item.mediaType === "audio" ? "audio" : "video", "media-preview");
-      media.controls = true; media.preload = "metadata"; media.src = item.url; article.append(media); node.textContent = "Close preview";
-    }));
-  }
-  actions.append(button("Copy link", "text-button", async () => {
-    await navigator.clipboard.writeText(item.url);
-    notify("Media link copied.");
-  }));
-  article.append(actions);
-  return article;
+  row.item = item;
+  row.prefs = siteSettings(settings, hostOf(tab?.url) || url.hostname);
+  const format = item.kind === "file" ? item.ext : item.kind;
+  row.name.textContent = title; row.name.title = title;
+  row.format.textContent = format.toUpperCase();
+  const facts = [];
+  if (item.height) facts.push(Math.round(item.height) + "p");
+  if (item.bytes) facts.push(readableBytes(item.bytes));
+  if (!facts.length || url.hostname !== hostOf(tab?.url)) facts.push(url.hostname);
+  row.facts.textContent = facts.join(" · "); row.facts.title = row.facts.textContent;
+  row.preview.update(item, title, item.duration ? duration(item.duration) : "");
+  row.checkbox.hidden = !selecting; row.checkbox.checked = selected.has(item.id);
+  row.checkbox.setAttribute("aria-label", "Select " + title);
+  row.article.classList.toggle("selected", row.checkbox.checked);
+  const label = row.prefs.format !== "source" ? "Download " + row.prefs.format.toUpperCase() : "Download";
+  row.download.textContent = label; row.download.setAttribute("aria-label", label + " — " + title);
+  row.more.title = "Download options and more"; row.more.setAttribute("aria-label", "Options — " + title);
+  return row.article;
 }
 
 function updateBatch() {
@@ -120,7 +135,11 @@ function updateBatch() {
   $("save-selection").textContent = selected.size ? "Download selected (" + selected.size + ")" : "Download selected";
 }
 function renderMedia() {
-  for (const id of selected) if (!list.some(i => i.id === id)) selected.delete(id);
+  const ids = new Set(list.map(i => i.id));
+  for (const id of selected) if (!ids.has(id)) selected.delete(id);
+  for (const [id, row] of mediaRows) {
+    if (!ids.has(id)) { row.preview.destroy(); row.article.remove(); mediaRows.delete(id); }
+  }
   updateBatch();
   $("media-count").textContent = list.length;
   const supported = /^https?:\/\//.test(tab?.url || "");
@@ -136,7 +155,14 @@ function renderMedia() {
   if (settings.sort === "size") sorted.sort((a,b) => (b.bytes || 0) - (a.bytes || 0));
   if (settings.sort === "name") sorted.sort((a,b) => String(a.title || a.filename || a.url).localeCompare(String(b.title || b.filename || b.url)));
   if (settings.sort === "oldest") sorted.reverse();
-  $("media-list").replaceChildren(...sorted.map(mediaCard));
+  const container = $("media-list");
+  container.querySelector(".empty")?.remove();
+  let next = container.firstElementChild;
+  for (const item of sorted) {
+    const card = mediaCard(item);
+    if (card !== next) container.insertBefore(card, next);
+    next = card.nextElementSibling;
+  }
 }
 
 const statusLabels = {queued: "Queued", paused: "Paused", preparing: "Reading playlist", saving: "Saving to Downloads", complete: "Saved", failed: "Failed", canceled: "Canceled"};
@@ -281,6 +307,7 @@ async function refreshMedia() {
 function show(section) {
   mode = section;
   const onMedia = mode === "media";
+  if (!onMedia) previews.stop();
   $("media-tab").setAttribute("aria-pressed", String(onMedia));
   $("jobs-tab").setAttribute("aria-pressed", String(!onMedia));
   $("media-view").hidden = !onMedia;
@@ -331,7 +358,12 @@ $("side").onclick = () => {
   chrome.sidePanel.open({windowId}).then(() => window.close()).catch(err => notify(err.message));
 };
 chrome.storage.onChanged.addListener((changes, area) => {
-  if (area === "session" && changes["media:" + tab?.id]) refreshMedia().catch(err => notify(err.message));
+  const catalog = area === "session" && changes["media:" + tab?.id];
+  if (catalog) {
+    listRevision++;
+    list = catalog.newValue?.items || [];
+    if (!mediaFrame) mediaFrame = requestAnimationFrame(() => { mediaFrame = null; renderMedia(); });
+  }
   if (area === "local" && changes.preferences) {
     settings = normalizeSettings(changes.preferences.newValue || {});
     appearance(); renderMedia();

@@ -57,6 +57,8 @@ function addCandidate(state, data, frame) {
   const item = current || {id: crypto.randomUUID(), url, ...format};
   let dirty = !current;
   if (frame && item.frame !== frame) { item.frame = frame; dirty = true; }
+  const poster = mediaUrl(data.poster);
+  if (poster && poster !== item.poster) { item.poster = poster; dirty = true; }
   if (Array.isArray(data.captions)) {
     const captions = captionSources(data.captions);
     if (JSON.stringify(item.captions || []) !== JSON.stringify(captions)) { item.captions = captions; dirty = true; }
@@ -74,10 +76,7 @@ function addCandidate(state, data, frame) {
       dirty = true;
     }
   }
-  if (!current) {
-    state.items.unshift(item);
-    if (state.items.length > 48) state.items.pop();
-  }
+  if (!current) state.items.unshift(item);
   return dirty;
 }
 
@@ -149,12 +148,30 @@ async function rescan(id) {
   }
 }
 
+function withCaptions(item, state) {
+  if (!item) throw new Error("This source has left the page. Scan again to find it.");
+  if (!item.captions?.length && state.frameCaptions?.[item.frame]) return {...item, captions: state.frameCaptions[item.frame]};
+  return item;
+}
+
 async function getItem(tabId, itemId) {
   const state = await readCatalog(tabId);
-  const item = state.items.find(item => item.id === itemId);
-  if (!item) throw new Error("This source has left the page. Scan again to find it.");
-  if (!item.captions?.length && state.frameCaptions?.[item.frame]) item.captions = state.frameCaptions[item.frame];
-  return item;
+  return withCaptions(state.items.find(item => item.id === itemId), state);
+}
+
+async function pageArtwork(tabId, itemId) {
+  const state = await readCatalog(tabId);
+  const item = state.items.find(source => source.id === itemId);
+  if (!item) return [];
+  const frame = item.frame || "frame-0";
+  const target = frame.startsWith("frame-") ? {frameId: Number(frame.slice(6))} : {documentId: frame};
+  const soleStream = item.kind !== "file" && !state.items.some(source =>
+    source.id !== item.id && source.kind !== "file" && (source.frame || "frame-0") === frame);
+  const result = await chrome.tabs.sendMessage(tabId, {type: "PREVIEW_ART", url: item.url, soleStream}, target).catch(() => null);
+  return (Array.isArray(result?.pictures) ? result.pictures : []).slice(0, 3).map(art => {
+    if (typeof art === "string" && art.length < 120000 && /^data:image\/(?:jpeg|png|webp|avif);base64,[a-z0-9+/]+=*$/i.test(art)) return art;
+    return mediaUrl(art);
+  }).filter(Boolean);
 }
 
 async function ensureOffscreen() {
@@ -189,7 +206,7 @@ async function pageContext(tabId) {
   return Number.isInteger(tabId) ? chrome.tabs.get(tabId).catch(() => ({})) : {};
 }
 
-async function makeRecipe(item, input, settings, tab) {
+async function makeRecipe(item, input, settings, tab, pageText) {
   const site = hostOf(mediaUrl(tab.url)) || hostOf(item.url);
   const prefs = siteSettings(settings, site);
   const options = normalizeOptions(input, prefs);
@@ -197,11 +214,7 @@ async function makeRecipe(item, input, settings, tab) {
   if (options.intent === "record" && item.kind !== "hls") throw new Error("Live recording requires an HLS source.");
   let selectedText = "";
   if (!options.name && prefs.selector && tab.id != null && mediaUrl(tab.url) && prefs.template.includes("{selector}")) {
-    try {
-      const [match] = await chrome.scripting.executeScript({target: {tabId: tab.id},
-        func: selector => document.querySelector(selector)?.textContent?.trim().slice(0, 230) || "", args: [prefs.selector]});
-      selectedText = match?.result || "";
-    } catch { /* Some pages have no matching element. */ }
+    selectedText = await pageText(prefs.selector);
   }
   const filename = downloadPath(item, options, prefs, {host: site, pageTitle: tab.title, selectedText});
   const {process} = outputDetails(item, options);
@@ -215,13 +228,26 @@ async function makeRecipe(item, input, settings, tab) {
 
 async function addItems(items, options, tab) {
   const settings = await readSettings();
-  const recipes = await Promise.all(items.map(i => makeRecipe(i, options, settings, tab)));
+  const matches = new Map(), recipes = [];
+  function pageText(selector) {
+    if (!matches.has(selector)) {
+      const lookup = chrome.scripting.executeScript({target: {tabId: tab.id},
+        func: value => document.querySelector(value)?.textContent?.trim().slice(0, 230) || "", args: [selector]});
+      matches.set(selector, lookup.then(results => results[0]?.result || "").catch(() => ""));
+    }
+    return matches.get(selector);
+  }
+  // Keep large pastes responsive while hashing every requested source.
+  for (let i = 0; i < items.length; i += 64) {
+    const group = items.slice(i, i + 64);
+    recipes.push(...await Promise.all(group.map(item => makeRecipe(item, options, settings, tab, pageText))));
+  }
   return jobs.add(recipes);
 }
 
 function manualItems(value, hint) {
   const urls = [...new Set(String(value || "").split(/\s+/).filter(Boolean))];
-  if (!urls.length || urls.length > 100) throw new Error("Enter between one and 100 media URLs.");
+  if (!urls.length) throw new Error("Enter at least one media URL.");
   return urls.map((value, i) => {
     const url = mediaUrl(value);
     if (!url) throw new Error("Link " + (i+1) + " must be an HTTP or HTTPS media URL.");
@@ -236,6 +262,7 @@ async function fromPanel(message) {
   const {type, tabId, itemId} = message;
   if (type === "LIST") return (await readCatalog(tabId)).items;
   if (type === "RESCAN_TAB") { await rescan(tabId); return true; }
+  if (type === "PREVIEW_ART") return pageArtwork(tabId, itemId);
   if (type === "JOBS") return jobs.list();
   if (["CANCEL","SHOW","FINISH","PAUSE","RESUME","RETRY","SOURCE_PAGE","DELETE_FILE"].includes(type)) {
     return jobs.control(type, message.id);
@@ -247,10 +274,12 @@ async function fromPanel(message) {
     return addItems(items, message.options || {}, {incognito: tab.incognito});
   }
   if (type === "BATCH") {
-    const ids = Array.isArray(message.ids) ? [...new Set(message.ids)].slice(0,48) : [];
+    const ids = Array.isArray(message.ids) ? [...new Set(message.ids)] : [];
     if (!ids.length) throw new Error("Select at least one source to download.");
     const tab = await pageContext(tabId);
-    const items = await Promise.all(ids.map(id => getItem(tabId, id)));
+    const state = await readCatalog(tabId);
+    const byId = new Map(state.items.map(item => [item.id, item]));
+    const items = ids.map(id => withCaptions(byId.get(id), state));
     return addItems(items, {}, tab);
   }
   if (["INSPECT","DETAILS","SAVE"].includes(type)) {
@@ -272,8 +301,8 @@ chrome.runtime.onMessage.addListener((message, sender, respond) => {
   if (!message || message.target === "engine" || sender.id !== chrome.runtime.id) return false;
   let work;
   if (message.type === "DISCOVER" && sender.tab && mediaUrl(sender.url) && Array.isArray(message.items)) {
-    const items = message.items.slice(0, 64).filter(item => item && typeof item === "object").map(({url, mime, title, width, height, duration, captions}) =>
-      ({url, mime, title, width, height, duration, captions}));
+    const items = message.items.filter(item => item && typeof item === "object").map(({url, mime, title, width, height, duration, captions, poster}) =>
+      ({url, mime, title, width, height, duration, captions, poster}));
     work = record(sender.tab.id, items, sender, message.pageCaptions);
   } else if (sender.url === workerUrl && ["STREAM_PROGRESS","STREAM_READY","STREAM_ERROR"].includes(message.type)) {
     work = jobs.fromEngine(message);

@@ -4,11 +4,11 @@
 <form id="preferences">
   <section><h2>Downloads</h2><div class="grid">
     <label>Default output<select id="format"></select></label><label>Preferred stream quality<select id="quality"></select></label>
-    <label>Simultaneous downloads<select id="parallel"></select></label><label>Downloads subfolder<input id="folder" placeholder="Videos / leave blank for Downloads"></label>
+    <label>Simultaneous downloads<input id="parallel" type="number" min="1" step="1" required></label><label>Downloads subfolder<input id="folder" placeholder="Videos / leave blank for Downloads"></label>
     <label class="wide">Filename template<input id="template" maxlength="180" required><small>Use {title}, {site}, {date}, {time}, {format}, {quality}, or a site rule’s {selector}.</small></label>
     <label class="check"><input type="checkbox" id="save-as">Ask where to save each file</label>
     <label class="check"><input type="checkbox" id="history">Keep history after Brave closes</label>
-    <label>Recent downloads to keep<select id="history-limit"></select></label>
+    <label>Download history size<select id="history-limit"></select></label>
     <label class="check"><input type="checkbox" id="notifications">Notify when a download finishes or fails</label>
     <label class="check wide"><input type="checkbox" id="context-menu">Show ReelCatch in the video right-click menu</label>
   </div></section>

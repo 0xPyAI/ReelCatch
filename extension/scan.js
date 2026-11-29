@@ -17,7 +17,7 @@
   let lastPageCaptions = '[]';
 
   function mediaUrl(value) {
-    if (!value || value.length > 16384) return null;
+    if (typeof value !== 'string' || !value || value.length > 16384) return null;
     try {
       const url = new URL(value, document.baseURI);
       if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password) return null;
@@ -38,6 +38,8 @@
       titleRank = rank;
     }
     if (fields.mime && (player || !previous?.player)) item.mime = fields.mime.slice(0, 160);
+    const poster = mediaUrl(fields.poster)?.href;
+    if (poster && (player || !previous?.player || !item.poster)) item.poster = poster;
     for (const name of ['width', 'height', 'duration']) {
       if (Number.isFinite(fields[name]) && fields[name] > 0) item[name] = fields[name];
     }
@@ -69,7 +71,7 @@
 
   function inspectPlayer(player, changes) {
     const title = player.getAttribute('title') || player.getAttribute('aria-label') || '';
-    const fields = { title: title || document.title, captions: captionsOf(player) };
+    const fields = { title: title || document.title, captions: captionsOf(player), poster: player.getAttribute('poster') };
     const rank = title ? 3 : 1;
     const current = mediaUrl(player.currentSrc);
     const source = mediaUrl(player.getAttribute('src'));
@@ -78,6 +80,42 @@
       if (child.localName === 'source') add(changes, mediaUrl(child.getAttribute('src')), { ...fields, mime: child.type }, rank, true);
     }
     add(changes, current, { ...fields, width: player.videoWidth, height: player.videoHeight, duration: player.duration }, rank, true);
+  }
+
+  function socialImage() {
+    if (document.querySelectorAll('video, audio').length > 1) return;
+    const declared = document.querySelectorAll('meta[property="og:video" i],meta[name="twitter:player:stream" i]');
+    if (new Set(Array.from(declared, meta => meta.content)).size > 1) return;
+    for (const selector of ['meta[property="og:image:secure_url" i]', 'meta[property="og:image" i]', 'meta[name="twitter:image" i]', 'meta[property="twitter:image" i]']) {
+      const url = mediaUrl(document.querySelector(selector)?.content);
+      if (url) return url.href;
+    }
+  }
+
+  function artworkFor(url, soleStream) {
+    const videos = Array.from(document.querySelectorAll('video'));
+    let player = videos.find(video => [video.currentSrc, video.getAttribute('src'), ...Array.from(video.querySelectorAll('source'), s => s.src)]
+      .some(value => mediaUrl(value)?.href === url));
+    // A sole MSE player can supply the still for the manifest observed in its own frame.
+    if (!player && soleStream && videos.length === 1 && (videos[0].currentSrc || videos[0].src || '').startsWith('blob:')) player = videos[0];
+    const pictures = [];
+    if (player) {
+      if (player.readyState >= 2 && player.videoWidth && player.videoHeight && !player.mediaKeys) {
+        try {
+          const scale = Math.min(1, 240 / player.videoWidth, 160 / player.videoHeight);
+          const canvas = document.createElement('canvas');
+          canvas.width = Math.max(1, Math.round(player.videoWidth * scale));
+          canvas.height = Math.max(1, Math.round(player.videoHeight * scale));
+          canvas.getContext('2d').drawImage(player, 0, 0, canvas.width, canvas.height);
+          pictures.push(canvas.toDataURL('image/jpeg', 0.72));
+        } catch { /* A cross-origin player may permit display only. Its poster still works. */ }
+      }
+      if (player.poster) pictures.push(player.poster);
+    }
+    const declared = Array.from(document.querySelectorAll('meta[property^="og:video" i],meta[name="twitter:player:stream" i]'))
+      .some(meta => mediaUrl(meta.content)?.href === url);
+    if (declared || (player && videos.length === 1)) pictures.push(socialImage());
+    return pictures.filter(Boolean);
   }
 
   function schemaDuration(value) {
@@ -96,16 +134,16 @@
 
   function inspectSchema(script, changes, budget) {
     const raw = script.textContent;
-    if (!raw || raw.length > 256 * 1024 || raw.length > budget.characters || !budget.nodes || !budget.urls) return;
+    if (!raw || raw.length > 256 * 1024 || raw.length > budget.characters || !budget.nodes) return;
     budget.characters -= raw.length;
     let data;
     try { data = JSON.parse(raw); } catch { return; }
     const pending = [data];
-    const strings = x => Array.isArray(x) ? x.slice(0, 32) : [x];
+    const strings = x => Array.isArray(x) ? x : [x];
     const field = (obj, name) => obj[name] ?? obj['schema:' + name] ?? obj['https://schema.org/' + name] ?? obj['http://schema.org/' + name];
     const scalar = value => value && typeof value === 'object' ? (value.value ?? value['@value']) : value;
     const dimension = value => typeof value === 'number' || typeof value === 'string' ? Number(value) : undefined;
-    while (pending.length && budget.nodes > 0 && budget.urls > 0) {
+    while (pending.length && budget.nodes > 0) {
       const row = pending.pop();
       if (!row || typeof row !== 'object') continue;
       budget.nodes--;
@@ -113,15 +151,16 @@
       if (types.some(type => typeof type === 'string' && /^(?:(?:https?:\/\/schema\.org\/)|schema:)?(?:VideoObject|AudioObject)$/i.test(type))) {
         const title = scalar(field(row, 'name'));
         const audio = types.some(type => typeof type === 'string' && /AudioObject$/i.test(type));
+        const poster = strings(field(row, 'thumbnailUrl') ?? field(row, 'thumbnail')).map(p =>
+          typeof p === 'string' ? p : p?.contentUrl || p?.url || p?.['@id']).find(p => mediaUrl(p));
         for (const variant of [row, ...strings(field(row, 'encoding'))]) {
           if (!variant || typeof variant !== 'object') continue;
           const format = scalar(field(variant, 'encodingFormat') ?? field(row, 'encodingFormat'));
           for (const entry of strings(field(variant, 'contentUrl'))) {
             const uri = typeof entry === 'string' ? entry : entry?.['@id'];
             const url = typeof uri === 'string' && mediaUrl(uri);
-            if (!url || !budget.urls) continue;
-            budget.urls--;
-            add(changes, url, {title: typeof title === 'string' ? title : '', mime: schemaMime(format, audio),
+            if (!url) continue;
+            add(changes, url, {title: typeof title === 'string' ? title : '', mime: schemaMime(format, audio), poster,
               width: dimension(scalar(field(variant, 'width') ?? field(row, 'width'))), height: dimension(scalar(field(variant, 'height') ?? field(row, 'height'))),
               duration: schemaDuration(field(row, 'duration'))}, 2);
           }
@@ -141,10 +180,11 @@
     const names = group.startsWith('og:') ? [group, group + ':url', group + ':secure_url'] : [group];
     const mime = document.querySelector(selectMeta(typeKey))?.content;
     if (mime && /^text\/html\b/i.test(mime)) return;
-    if (names.includes(key)) add(changes, mediaUrl(element.content), {mime, title: document.title}, 1);
+    const fields = {mime, title: document.title, poster: socialImage()};
+    if (names.includes(key)) add(changes, mediaUrl(element.content), fields, 1);
     else if (key === typeKey) {
-      for (const source of Array.from(document.querySelectorAll(names.map(selectMeta).join(','))).slice(0, 16)) {
-        add(changes, mediaUrl(source.content), {mime, title: document.title}, 1);
+      for (const source of document.querySelectorAll(names.map(selectMeta).join(','))) {
+        add(changes, mediaUrl(source.content), fields, 1);
       }
     }
   }
@@ -160,7 +200,8 @@
       const mime = element.getAttribute('type') || '';
       if (!url || !(linkExtension.test(url.pathname) || /^(?:audio\/|video\/|application\/(?:dash\+xml|(?:vnd\.apple\.|x-)?mpegurl))/i.test(mime))) return;
       const title = element.getAttribute('download') || element.getAttribute('title') || '';
-      add(changes, url, { title, mime }, 2);
+      const image = element.querySelector('img');
+      add(changes, url, { title, mime, poster: image?.currentSrc || image?.getAttribute('src') }, 2);
     } else if (element.localName === 'meta') {
       inspectMeta(element, changes);
     } else if (element.localName === 'link') {
@@ -174,7 +215,7 @@
     clearTimeout(timer);
     timer = undefined;
     const changes = new Map();
-    const budget = {characters: 1024 * 1024, nodes: 5000, urls: 64};
+    const budget = {characters: 1024 * 1024, nodes: 5000};
     // An inserted container and its descendants can appear in the same mutation delivery.
     for (const root of roots) {
       if (!root.isConnected) continue;
@@ -230,6 +271,7 @@
     for (const record of records) {
       if (record.type === 'attributes') {
         if (record.target.matches(selector)) enqueue(record.target);
+        else if (record.target.localName === 'img') enqueue(record.target.closest('a[href]'));
       } else {
         for (const node of record.addedNodes) enqueue(node);
         if (record.target.localName === 'script' && record.target.matches(selector)) enqueue(record.target);
@@ -239,7 +281,7 @@
     }
   }).observe(document, {
     subtree: true, childList: true, attributes: true,
-    attributeFilter: ['src', 'type', 'href', 'content', 'property', 'name', 'rel', 'as', 'download', 'title', 'aria-label', 'kind', 'label', 'srclang', 'default'],
+    attributeFilter: ['src', 'srcset', 'poster', 'type', 'href', 'content', 'property', 'name', 'rel', 'as', 'download', 'title', 'aria-label', 'kind', 'label', 'srclang', 'default'],
   });
   for (const event of ['loadstart', 'loadedmetadata', 'durationchange', 'resize', 'emptied']) {
     document.addEventListener(event, ({ target }) => {
@@ -261,6 +303,10 @@
     if (event.persisted) { seen.clear(); enqueue(document); }
   });
   chrome.runtime.onMessage.addListener((message, _sender, reply) => {
+    if (message?.type === 'PREVIEW_ART') {
+      reply({pictures: artworkFor(message.url, message.soleStream)});
+      return false;
+    }
     if (message?.type !== 'RESCAN') return;
     rescan().then(() => reply({ ok: true }), () => reply({ ok: false }));
     return true;

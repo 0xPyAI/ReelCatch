@@ -27,8 +27,9 @@ export function folderPath(input) {
 }
 
 export function normalizeSettings(input = {}) {
+  const concurrency = Number(input.maxConcurrent);
   const ruleList = Array.isArray(input.rules) ? input.rules : [];
-  const rules = ruleList.slice(0, 100).map(rule => {
+  const rules = ruleList.map(rule => {
     const host = text(rule?.host).toLowerCase().replace(/^\*\./, "");
     if (!host || !/^[a-z0-9.-]+$/.test(host) || host.startsWith(".") || host.endsWith(".") || host.includes("..")) {
       throw new Error("Enter a hostname for each site rule, such as example.com.");
@@ -42,8 +43,8 @@ export function normalizeSettings(input = {}) {
     audioLanguage: text(input.audioLanguage), subtitleLanguage: text(input.subtitleLanguage),
     includeSubtitles: bool(input.includeSubtitles, false), folder: folderPath(input.folder),
     template: text(input.template) || defaults.template, selector: "", saveAs: bool(input.saveAs, false),
-    maxConcurrent: enumValue(Number(input.maxConcurrent), [1, 2, 3, 4, 5, 6], 3),
-    history: bool(input.history, true), historyLimit: enumValue(Number(input.historyLimit), [10,40,80,200], 80),
+    maxConcurrent: Number.isSafeInteger(concurrency) && concurrency > 0 ? concurrency : defaults.maxConcurrent,
+    history: bool(input.history, true), historyLimit: enumValue(Number(input.historyLimit), [0,10,40,80,200], 0),
     notifications: bool(input.notifications, false), contextMenu: bool(input.contextMenu, true),
     sort: enumValue(input.sort, ["streams", "size", "name", "newest", "oldest"], "streams"),
     theme: enumValue(input.theme, ["system", "light", "dark"], "system"),

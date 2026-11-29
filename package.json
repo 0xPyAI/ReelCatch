@@ -1,6 +1,6 @@
 {
   "name": "reelcatch-for-brave",
-  "version": "2.0.0",
+  "version": "2.1.0",
   "private": true,
   "type": "module",
   "scripts": {
@@ -11,6 +11,7 @@
     "@mediabunny/aac-encoder": "1.66.5",
     "@mediabunny/mp3-encoder": "1.66.5",
     "@xmldom/xmldom": "0.9.12",
-    "mediabunny": "1.66.5"
+    "mediabunny": "1.66.5",
+    "shaka-player": "5.3.6"
   }
 }

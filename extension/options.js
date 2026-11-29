@@ -4,8 +4,7 @@ const options = (select, entries) => { for (const [value,label] of entries) sele
 const fmt = formats.map(f => [f,formatLabels[f]]);
 const quality = heights.map(n => [n, n ? n + "p or lower" : "Highest available"]);
 options($("format"),fmt); options($("quality"),quality);
-options($("parallel"),[1,2,3,4,5,6].map(n => [n, String(n)]));
-options($("history-limit"),[10,40,80,200].map(n => [n,String(n)]));
+options($("history-limit"),[[0,"All downloads"], ...[10,40,80,200].map(n => [n,String(n)])]);
 function ruleRow(rule = {}) {
   const row = document.createElement("div"); row.className = "rule";
   const fields = [

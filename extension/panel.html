@@ -7,7 +7,7 @@
   <link rel="stylesheet" href="panel.css">
   <script type="module" src="panel.js"></script>
 </head>
-<body>
+<body class="panel">
   <main>
     <header>
       <img src="icons/48.png" width="36" height="36" alt="">
@@ -24,7 +24,7 @@
         <button id="select-all" class="secondary" type="button">Select all</button>
         <button id="save-selection" class="primary" type="button" disabled>Download selected</button>
       </div>
-      <div id="media-list"></div>
+      <div id="media-list" class="source-list"></div>
       <div class="footer tools"><button type="button" class="text-button" id="add-links">Add links</button><button type="button" class="text-button" id="select-mode">Select</button><button type="button" class="text-button" id="scan">Scan again</button></div>
     </section>
     <section id="jobs-view" aria-label="Download activity" hidden>
@@ -36,13 +36,14 @@
   <dialog id="download-options" aria-labelledby="options-title">
     <form id="download-form">
       <header class="dialog-heading"><div><h2 id="options-title">Download options</h2><p id="option-source" class="help"></p></div><button data-close type="button" class="text-button">Close</button></header>
+      <div class="source-tools"><button type="button" class="secondary" id="open-preview">Open player</button><button type="button" class="secondary" id="copy-source">Copy link</button></div>
       <label>Action<select id="intent"><option value="download">Download media</option><option value="record">Record live HLS</option><option value="subtitle">Save subtitles separately</option></select></label>
       <label id="label-format">Output format<select id="format"></select></label>
       <label id="label-quality">Video quality<select id="quality"></select></label>
       <label id="label-audio">Audio track<select id="audio-track"></select></label>
       <label id="label-captions">Subtitles<select id="captions"></select></label>
       <label id="label-caption-format" hidden>Subtitle file<select id="caption-format"><option value="vtt">WebVTT (.vtt)</option><option value="srt">SubRip (.srt)</option></select></label>
-      <label id="label-duration" hidden>Recording limit in minutes<input id="record-minutes" type="number" min="0" step="any" placeholder="Until I click Finish &amp; save"></label>
+      <label id="label-duration" hidden>Stop recording after (minutes)<input id="record-minutes" type="number" min="0" step="any" placeholder="Until I click Finish &amp; save"></label>
       <details id="clip-fields"><summary>Clip a time range</summary><div class="pair"><label>Start (seconds)<input id="clip-start" type="number" min="0" step="any" placeholder="0"></label><label>End (seconds)<input id="clip-end" type="number" min="0" step="any" placeholder="End of video"></label></div></details>
       <label>Filename<input id="filename" maxlength="230" autocomplete="off"></label>
       <label class="check"><input type="checkbox" id="save-as">Ask where to save</label>
@@ -50,6 +51,7 @@
       <button class="primary" type="submit" id="confirm-download">Download</button>
     </form>
   </dialog>
+  <dialog id="preview-dialog" aria-labelledby="preview-title"><header class="dialog-heading"><h2 id="preview-title">Preview</h2><button type="button" class="text-button" data-close>Close</button></header><div id="preview-player"></div></dialog>
   <dialog id="links-dialog" aria-labelledby="links-title">
     <form id="links-form"><header class="dialog-heading"><h2 id="links-title">Add media links</h2><button data-close type="button" class="text-button">Close</button></header>
       <label>Media URLs, one per line<textarea id="media-links" rows="5" required placeholder="https://example.com/video.m3u8"></textarea></label>

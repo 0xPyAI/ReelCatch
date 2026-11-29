@@ -3,7 +3,7 @@ import { defaultTitle, formatLabels, formats, preferredCaption } from "./prefere
 const $ = id => document.getElementById(id);
 const reset = (id, entries) => $(id).replaceChildren(...entries.map(([value,label]) => new Option(label,value)));
 
-export function setupDialogs(send, showJobs) {
+export function setupDialogs(send, showJobs, openPlayer, notify) {
   let current, revision = 0;
   const dialog = $("download-options");
   reset("format", formats.map(f => [f, formatLabels[f]]));
@@ -69,6 +69,16 @@ export function setupDialogs(send, showJobs) {
   };
   $("intent").onchange = updateIntent;
   $("format").onchange = labels; $("captions").onchange = labels;
+  $("open-preview").onclick = () => {
+    if (!current) return;
+    const id = current.item.id;
+    dialog.close(); openPlayer(id);
+  };
+  $("copy-source").onclick = async () => {
+    if (!current) return;
+    try { await navigator.clipboard.writeText(current.item.url); dialog.close(); notify("Media link copied."); }
+    catch { message("option-status", "The media link could not be copied."); }
+  };
   for (const close of document.querySelectorAll("[data-close]")) close.onclick = () => close.closest("dialog").close();
   dialog.onclose = () => { revision++; current = null; };
   $("download-form").onsubmit = async event => {

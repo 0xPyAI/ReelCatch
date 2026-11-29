@@ -1,0 +1,2 @@
+Shaka Player 5.3.6, Copyright Google LLC. Distributed under Apache-2.0.
+Unmodified ES2021 playback bundle from https://registry.npmjs.org/shaka-player/-/shaka-player-5.3.6.tgz
