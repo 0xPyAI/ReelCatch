@@ -1,3 +1,5 @@
+import {playerMediaRequest} from "./player-request.js";
+
 export function sessionFor(pageUrl, mediaUrl, enabled) {
   if (!enabled) return "";
   try {
@@ -19,7 +21,8 @@ export function mediaRequest(sessionOrigin = "", send = fetch) {
 
 // An inline MPD belongs to its post URL. Its track URLs still use the normal media fetch policy.
 export function itemRequest(item, sessionOrigin = "", send = fetch) {
-  const request = mediaRequest(sessionOrigin, send);
+  let request = mediaRequest(sessionOrigin, send);
+  if (item?.pornhubPage) request = playerMediaRequest(item, request);
   if (item?.kind !== "dash" || !item.inlineDash) return request;
   return (input, init = {}) => {
     if (input !== item.url) return request(input, init);

@@ -20,7 +20,7 @@ const selected = new Set();
 let pageState = {};
 const mediaRows = new Map();
 const previews = createPreviews(id => send("PREVIEW_ART", {itemId:id}), notify,
-  frameId => api.tabs.connect(tab.id, {name:"reelcatch-youtube-preview",frameId}),
+  frameId => api.tabs.connect(tab.id, {name:"reelcatch-page-preview",frameId}),
   createClipEditor((tile, clips) => send("SAVE_CLIPS", {itemId:tile.item.id, options:tile.quality.downloadOptions(), clips})));
 const dialogs = setupDialogs(send, () => show("jobs"), id => mediaRows.get(id)?.preview.open(), notify, async id => {
   await send("RESCAN_TAB", {fresh:true}); await refreshMedia();
@@ -143,13 +143,14 @@ function mediaCard(item) {
     image.append(preview.button, checkbox);
     const actions = el("div", "source-actions"); actions.append(download, picker, more);
     body.append(name, meta, actions); article.append(image, body);
-    row = {article, preview, quality, name, format, facts, checkbox, select, more};
+    row = {article, preview, quality, name, format, facts, checkbox, select, more, download};
     mediaRows.set(item.id, row);
   }
   row.item = item;
   row.prefs = siteSettings(settings, hostOf(tab?.url) || url.hostname);
   const format = item.kind === "file" ? item.ext : item.kind;
   row.name.textContent = title; row.name.title = title;
+  row.download.title = item.pornhubPage ? "Keep the video tab open until the download finishes." : "";
   row.select.setAttribute("aria-label", "Video quality and audio for " + title);
   row.more.setAttribute("aria-label", "More download options for " + title);
   row.format.textContent = format.toUpperCase();

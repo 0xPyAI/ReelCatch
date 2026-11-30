@@ -136,7 +136,8 @@ export function createPreviews(getArtwork, notify, connectPage, clips) {
       let next, deadline, first = true;
       function release() { clearTimeout(next); clearTimeout(deadline); port.disconnect(); }
       owner.signal.addEventListener("abort", release, {once:true});
-      function frame() { port.postMessage({videoId:tile.item.pagePreviewId, large:full}); }
+      const file = tile.item.pornhubPage && tile.item.renditions?.filter(r => r.kind === "file" && !r.audio).at(-1);
+      function frame() { port.postMessage({videoId:tile.item.pagePreviewId, previewUrl:file?.url, large:full}); }
       port.onMessage.addListener(message => {
         if (owner.signal.aborted || current.media !== image) return;
         if (message.frame?.startsWith("data:image/jpeg;base64,")) {
@@ -146,8 +147,8 @@ export function createPreviews(getArtwork, notify, connectPage, clips) {
             first = false; clearTimeout(deadline);
             if (full) {
               const link = document.createElement("a");
-              link.textContent = "Open on YouTube for sound and seeking";
-              link.href = "https://www.youtube.com/watch?v=" + tile.item.pagePreviewId;
+              link.textContent = tile.item.pagePreviewUrl ? "Open video page for sound and seeking" : "Open on YouTube for sound and seeking";
+              link.href = tile.item.pagePreviewUrl || "https://www.youtube.com/watch?v=" + tile.item.pagePreviewId;
               link.target = "_blank"; link.rel = "noopener noreferrer";
               document.getElementById("preview-player").replaceChildren(image, link);
             } else tile.button.append(image);
@@ -163,12 +164,12 @@ export function createPreviews(getArtwork, notify, connectPage, clips) {
         void tryNext();
       }
       port.onDisconnect.addListener(() => { void extensionApi().runtime.lastError; fallback(); });
-      deadline = setTimeout(fallback, 3000);
+      deadline = setTimeout(fallback, file ? 8000 : 3000);
       frame();
     }
     async function tryNext() {
       const candidates = previewSources(tile.item).filter(source => !tried.has(source.url));
-      if (!triedPage && tile.item.pagePreviewId && connectPage && (!full || tried.size || !candidates.length)) {
+      if (!triedPage && tile.item.pagePreviewId && connectPage && (!full || tile.item.pornhubPage || tried.size || !candidates.length)) {
         try { pagePreview(); return; } catch { triedPage = true; }
       }
       const item = candidates[0];

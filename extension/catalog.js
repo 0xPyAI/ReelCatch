@@ -54,6 +54,9 @@ function sourceFormat(source) {
 export function mediaCatalog(rawItems, pageUrl, documentId) {
   const groups = new Map();
   const watchId = youtubeVideoId(pageUrl), assets = new Map(), watchManifests = new Set();
+  // A confirmed player in a single-video watch document owns the page's download list.
+  // Ad frames and the Open Graph embed URL otherwise appear as additional videos.
+  const watchPlayer = rawItems.find(i => i.pornhubId && (i.frame === "frame-0" || (documentId && i.frame === documentId)));
   const parents = new Map(), playerParents = new Map();
   const relation = (item, url) => JSON.stringify([item.frame === "frame-0" ? documentId || item.frame : item.frame || "", url]);
   function associate(map, master, url) {
@@ -94,11 +97,17 @@ export function mediaCatalog(rawItems, pageUrl, documentId) {
   }
   const items = [], byId = new Map();
   for (const [id, members] of groups) {
+    if (watchPlayer && !members.some(m => m.item === watchPlayer)) continue;
     let card = members.find(m => m.item.id === id)?.item || members[0].item;
     if (card.declaredSources?.length) {
-      const hasMaster = card.kind !== "file";
+      const hasMaster = card.pornhubId ? card.hasMaster : card.kind !== "file";
       const renditions = card.declaredSources.filter(s => !hasMaster || s.url !== card.url).slice().sort(sourceOrder);
       card = {...card, hasMaster, renditions};
+      if (card.pornhubPage) {
+        card.pagePreviewId = card.pornhubId;
+        card.pagePreviewFrameId = card.pornhubPage.frameId;
+        card.pagePreviewUrl = card.pornhubPage.origin + "/view_video.php?viewkey=" + encodeURIComponent(card.pornhubId);
+      }
     }
     if (card.manifestChildren?.length || card.declaredSources?.length) {
       card = {...card};

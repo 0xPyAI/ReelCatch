@@ -7,6 +7,7 @@
   }
 
   const instagram = /^(?:(?:www|m)\.)?instagram\.com$/i.test(location.hostname);
+  const pornhub = /(^|\.)pornhub\.(com|org|net)$/i.test(location.hostname);
   const selector = ['video', 'audio', 'source', 'track', 'a[href]', 'meta[property^="og:video" i]', 'meta[property^="og:audio" i]',
     'meta[name^="og:video" i]', 'meta[name^="og:audio" i]', '[itemprop~="contentUrl" i]',
     'meta[name^="twitter:player:stream" i]', 'meta[property^="twitter:player:stream" i]',
@@ -22,6 +23,7 @@
   const waitingTags = new Set();
   const timedMedia = new Map();
   let resourceSince = 0, instagramDirty = instagram, instagramLookup = false;
+  let pornhubDirty = pornhub;
   let timer;
   let lastScan;
   let lastPageCaptions = '[]';
@@ -382,6 +384,8 @@
     roots.clear();
     // The worker displays the newest entries first, so actual players should arrive last.
     const items = Array.from(changes.values()).sort((a, b) => Number(a.player) - Number(b.player)).map(entry => entry.item);
+    const readPornhub = pornhubDirty;
+    pornhubDirty = false;
     try {
       let instagramMessage;
       if (instagramDirty) {
@@ -412,6 +416,10 @@
         await api.runtime.sendMessage(message);
       }
       if (instagramMessage) await api.runtime.sendMessage(instagramMessage);
+      if (readPornhub) {
+        const response = await api.runtime.sendMessage({type:'PORNHUB_MEDIA'});
+        if (reportSources) for (const url of response?.data || []) changes.observed.add(url);
+      }
     } catch {
       // The document may survive an extension reload. A rescan can submit fresh results.
     }
@@ -436,6 +444,7 @@
     checkPage();
     seen.clear();
     instagramDirty = instagram;
+    pornhubDirty = pornhub;
     instagramLookup = instagram;
     collectResources(performance.getEntriesByType('resource'));
     lastPageCaptions = null;
@@ -475,7 +484,13 @@
         if (record.target.matches(selector) || record.target.localName?.includes('-')) enqueue(record.target);
         else if (record.target.localName === 'img') enqueue(record.target.closest('a[href]'));
       } else {
-        for (const node of record.addedNodes) enqueue(node);
+        for (const node of record.addedNodes) {
+          const script = node.localName === 'script' ? node : record.target;
+          if (pornhub && script.localName === 'script' && script.textContent.includes('mediaDefinitions')) {
+            pornhubDirty = true;
+            enqueue(document);
+          } else enqueue(node);
+        }
         if (record.target.localName === 'script' && record.target.matches(selector)) enqueue(record.target);
         else if (record.removedNodes.length && ['video', 'audio'].includes(record.target.localName)) enqueue(record.target);
         else if (Array.from(record.removedNodes).some(node => node.matches?.('video, audio') || node.querySelector?.('video, audio'))) enqueue(document);
@@ -492,6 +507,7 @@
     const onMedia = ({target, type}) => {
       if (target.localName !== 'video' && target.localName !== 'audio') return;
       if (instagram) { instagramDirty = true; if (type === 'play') instagramLookup = true; }
+      if (pornhub && (type === 'loadedmetadata' || type === 'play')) pornhubDirty = true;
       enqueue(target);
     };
     for (const type of events) tree.addEventListener(type, onMedia, true);
@@ -511,6 +527,7 @@
     sawFragments = false;
     lastFacts = null;
     instagramDirty = instagram;
+    pornhubDirty = pornhub;
     instagramLookup = instagram;
     lastPageCaptions = '[]';
     enqueue(document);
@@ -519,12 +536,12 @@
   window.addEventListener('popstate', checkPage);
   // Chromium's isolated world can lack a custom-element registry. Recheck upgrades on
   // page load and immediately when a person interacts with a newly attached shadow tree.
-  if (document.readyState !== 'complete') window.addEventListener('load', () => enqueue(document), {once:true});
+  if (document.readyState !== 'complete') window.addEventListener('load', () => { pornhubDirty = pornhub; enqueue(document); }, {once:true});
   for (const type of ['pointerdown','focusin']) document.addEventListener(type, event => {
     for (const node of event.composedPath()) if (node.shadowRoot && !shadowRoots.has(node.shadowRoot)) enqueue(node);
   }, true);
   window.addEventListener('pageshow', event => {
-    if (event.persisted) { seen.clear(); enqueue(document); }
+    if (event.persisted) { seen.clear(); pornhubDirty = pornhub; enqueue(document); }
   });
   api.runtime.onMessage.addListener((message, _sender, reply) => {
     if (message?.type === 'SCANNER_DOCUMENT') { reply({active:!document.prerendering}); return false; }
