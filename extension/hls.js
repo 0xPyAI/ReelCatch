@@ -1,5 +1,5 @@
 import {
-  BufferSource, Conversion, CustomPathedSource, HLS_FORMATS, Input,
+  BlobSource, BufferSource, Conversion, CustomPathedSource, HLS_FORMATS, Input,
   Mp4OutputFormat, Output, StreamTarget, UrlSource,
 } from "./vendor/mediabunny.mjs";
 import {byteCount} from "./discovery.js";
@@ -7,7 +7,6 @@ import { preferredVideoChoice } from "./preferences.js";
 
 const MAX_PLAYLIST_BYTES = 8 * 1024 * 1024;
 const PARALLEL_REQUESTS = 5;
-const MAX_BUFFERED_SEGMENT = 4 * 1024 * 1024;
 const drmMessage = "This HLS stream declares DRM protection. DRM-protected streams cannot be saved.";
 const liveMessage = "This HLS stream is live. Choose Record live to capture the broadcast.";
 
@@ -473,50 +472,31 @@ function segmentDownloads(resources, signal, onActivity, {waitIfPaused, fetchMed
     const promised = response.headers.has("Content-Encoding") ? NaN : Number(response.headers.get("Content-Length") ?? NaN);
     const range = /^bytes 0-(\d+)\/(\d+)$/.exec(response.headers.get("Content-Range") ?? "");
     const partial = response.status === 206 && !(range && Number(range[1]) + 1 === Number(range[2]));
-    if (promised > MAX_BUFFERED_SEGMENT || partial) {
+    if (partial) {
       await response.body?.cancel();
       resource.streaming = true;
       return null;
     }
     if (!response.body) throw new Error("The site returned an empty HLS segment.");
-    const reader = response.body.getReader();
-    const preallocated = Number.isSafeInteger(promised) && promised > 0 ? new Uint8Array(promised) : null;
-    const parts = [];
+    // A standalone fragment may be larger than the demuxer's seek cache. A Blob remains seekable
+    // even when the CDN ignores Range, and the browser can back large blobs with temporary files.
     let size = 0;
-    try {
-      while (true) {
-        const {value, done} = await reader.read();
-        if (done) break;
+    const progress = new TransformStream({
+      transform(chunk, controller) {
         touch();
-        size += value.length;
-        received(value.length);
-        if (size > MAX_BUFFERED_SEGMENT) {
-          await reader.cancel();
-          resource.streaming = true;
-          return null;
-        }
-        if (preallocated) {
-          if (size > preallocated.length) throw new Error("An HLS segment exceeded its declared size.");
-          preallocated.set(value, size - value.length);
-        } else {
-          parts.push(value);
-        }
+        size += chunk.byteLength;
+        received(chunk.byteLength);
+        controller.enqueue(chunk);
       }
-    } finally {
-      reader.releaseLock();
-    }
+    });
+    const blob = await new Response(response.body.pipeThrough(progress, {signal:active})).blob();
     if (!size || (Number.isFinite(promised) && promised !== size)) {
       const error = new Error("The site returned an incomplete HLS segment.");
       error.transient = true;
       throw error;
     }
-    const data = preallocated ?? (parts.length === 1 ? parts[0] : new Uint8Array(size));
-    if (parts.length > 1) {
-      let offset = 0;
-      for (const part of parts) { data.set(part, offset); offset += part.length; }
-    }
     for (const segment of resource.segments) finish(segment);
-    return data;
+    return new BlobSource(blob);
   }
 
   // Keep shared byte-range files as a single seekable source. A server that
@@ -639,8 +619,7 @@ function segmentDownloads(resources, signal, onActivity, {waitIfPaused, fetchMed
     }
     if (!job) return streamingSource(resource);
     try {
-      const data = await job.promise;
-      return data ? new BufferSource(data) : streamingSource(resource);
+      return await job.promise || streamingSource(resource);
     } finally {
       if (jobs.get(resource) === job) jobs.delete(resource);
     }

@@ -25,6 +25,10 @@ function bitrateLabel(bitrate) {
 
 export function downloadQuality(item, prefs, choices, previewHeight) {
   if (item.mediaType === "audio" || ["mp3", "m4a"].includes(prefs.format)) return "Audio";
+  if (item.youtubeExtra?.length) {
+    const automatic = downloadSource(item, {choice:"auto", qualityHeight:prefs.qualityHeight}).item;
+    if (automatic.youtubeExact) return resolution(automatic.youtubeExact.height);
+  }
   if (!item.hasMaster && item.renditions?.length) {
     if (item.renditions.every(r => r.audio)) return "Audio";
     const selected = downloadSource(item, {choice: "auto", qualityHeight: prefs.qualityHeight}).item;

@@ -64,7 +64,8 @@ export function mediaCatalog(rawItems, pageUrl, documentId) {
     for (const url of master.manifestChildren || []) associate(parents, master, url);
     for (const s of master.declaredSources || []) associate(playerParents, master, s.url);
   }
-  const sources = rawItems.map(item => ({item,yt:youtubeMediaSource(item.url)}));
+  const sources = rawItems.map(item => ({item,yt:item.youtubeResolved && item.inlineDash && youtubeVideoId(item.url) === item.youtubeId
+    ? {asset:item.youtubeId, publicId:item.youtubeId, kind:"dash", master:true, path:"dash/master"} : youtubeMediaSource(item.url)}));
   for (const {item,yt} of sources) {
     if (!yt?.asset) continue;
     if (item.youtubeId) assets.set(yt.asset, item.youtubeId);
@@ -106,8 +107,10 @@ export function mediaCatalog(rawItems, pageUrl, documentId) {
     if (members[0].path) {
       // Observations arrive newest first. Keep the current URL, including all request parameters.
       const paths = new Map();
-      for (const source of members) if (!paths.has(source.path)) paths.set(source.path, source);
-      const ordered = [...paths.values()].sort(sourceOrder);
+      for (const source of members) {
+        if (!paths.has(source.path) || source.item.youtubeResolved && !paths.get(source.path).item.youtubeResolved) paths.set(source.path, source);
+      }
+      const ordered = [...paths.values()].sort((a,b) => Number(!!b.item.youtubeResolved) - Number(!!a.item.youtubeResolved) || sourceOrder(a,b));
       const primary = ordered[0];
       const renditions = ordered.filter(source => !source.master).map(({item, path, kind, ext, width, height, audio, bitrate, codec}) => ({
         id:path, url:item.url, kind, ext, width, height, audio, bitrate, codec, language:item.language
@@ -160,10 +163,34 @@ export function availableQualities(card, inspected = []) {
     return {...observedChoice, ...q, observedId};
   });
   const live = inspected.some(q => q.id === "source" && q.live);
-  return [...variants, ...Array.from(detected.values(), q => live ? {...q, live:true} : q)].sort(sourceOrder);
+  const extra = (card.youtubeExtra || []).map(q => ({id:"youtube-hls/" + q.height, width:q.width, height:q.height, label:q.width + " × " + q.height}));
+  const observedChoices = [...detected.values()].filter(q => !card.youtubeResolved || !q.height || q.audio ||
+    !variants.some(v => !v.audio && v.height === q.height && v.width === q.width));
+  const choices = [...variants, ...observedChoices.map(q => live ? {...q, live:true} : q), ...extra].sort(sourceOrder);
+  if (!card.youtubeResolved) return choices;
+  return choices.map(q => {
+    if (q.audio || !q.height) return q;
+    const height = Math.min(q.width || q.height, q.height);
+    return {...q, label:height + "p" + (height === 2160 ? " (4K)" : "") + " · " + q.label.replace(/^\d+p · /,"")};
+  });
 }
 
 export function downloadSource(card, options) {
+  if (card.youtubeExtra?.length) {
+    let height;
+    if (options.choice.startsWith("youtube-hls/")) height = Number(options.choice.slice("youtube-hls/".length));
+    else if (options.choice === "auto" && !["m4a","mp3"].includes(options.format)) {
+      const all = [...(card.youtubeHeights || []), ...card.youtubeExtra.map(q => q.height)].sort((a,b) => b-a);
+      height = all.find(h => !options.qualityHeight || h <= options.qualityHeight) || all.at(-1);
+    }
+    const track = card.youtubeExtra.find(q => q.height === height);
+    if (track) {
+      const {inlineDash, renditions, youtubeExtra, ...item} = card;
+      return {item:{...item, kind:"hls", ext:"m3u8", url:track.url, youtubeExact:{height, width:track.width}},
+        options:{...options, choice:"auto", qualityHeight:height}};
+    }
+  }
+  if (options.choice.startsWith("youtube-hls/")) throw new Error("This YouTube quality is unavailable. Scan the video again.");
   if (!card.renditions) return {item:card, options};
   const {renditions, hasMaster, ...item} = card;
   let rendition;

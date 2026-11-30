@@ -34,6 +34,8 @@ article,.empty { border:1px solid var(--line); background:var(--card); border-ra
 .details { min-width:0; }
 h2 { font-size:14px; font-weight:650; line-height:1.4; overflow-wrap:anywhere; margin:0; }
 .meta,.help { color:var(--muted); font-size:12px; margin:3px 0 0; overflow-wrap:anywhere; }
+#youtube-formats { margin:0 0 9px; line-height:1.5; }
+#youtube-formats a { color:var(--ink); }
 .actions { margin-top:13px; display:flex; gap:6px; flex-wrap:wrap; align-items:center; }
 .primary,.secondary,select,.text-button { padding:6px 10px; min-height:31px; font-size:12px; font-weight:650; }
 .primary { background:var(--brand); border:1px solid var(--brand); color:var(--on-brand); border-radius:7px; }

@@ -1,6 +1,6 @@
 import {
   BlobSource, EncodedAudioPacketSource, EncodedPacketSink, EncodedVideoPacketSource,
-  Input, MP4, Mp4OutputFormat, Output, StreamTarget,
+  Input, MP4, WEBM, Mp4OutputFormat, Output, StreamTarget,
 } from './vendor/mediabunny.mjs';
 import { isoLanguage, languagePreferences, languageRank, preferredAudioTrack } from './export-media.js';
 import { preferredVideoChoice } from './preferences.js';
@@ -101,7 +101,7 @@ async function readManifest(url, signal, fetchMedia) {
       const kind = attr(nodes, 'contentType') || mime.split('/')[0];
       if (kind !== 'video' && kind !== 'audio') continue;
       declared.add(kind);
-      if (mime && !['video/mp4', 'audio/mp4', 'application/mp4'].includes(mime)) continue;
+      if (mime && !['video/mp4', 'audio/mp4', 'application/mp4', 'video/webm', 'audio/webm'].includes(mime)) continue;
       const setId = set.getAttribute('id') ?? setIndex;
       const repId = rep.getAttribute('id') ?? repIndex;
       tracks.push({
@@ -389,7 +389,7 @@ async function stageTrack(directory, name, trackPlan, {signal, pausePoint, onTra
     await writable.abort().catch(() => {});
     throw error;
   }
-  return new Input({ formats: [MP4], source: new BlobSource(await file.getFile()) });
+  return new Input({ formats: [MP4, WEBM], source: new BlobSource(await file.getFile()) });
 }
 
 async function outputTrack(output, track, offset, declaredLanguage) {

@@ -3,6 +3,7 @@ import { hostOf, normalizeSettings, readSettings, siteSettings } from "./prefere
 import {createClipEditor} from "./clip-editor.js";
 import {setupPlaylist} from "./panel-playlist.js";
 import {youtubePlaylistId} from "./youtube-playlist.js";
+import {youtubeVideoId} from "./youtube.js";
 import { setupDialogs } from "./panel-options.js";
 import { createPreviews } from "./previews.js";
 import { mediaCatalog } from "./catalog.js";
@@ -172,6 +173,16 @@ function updateBatch() {
   $("save-selection").textContent = selected.size ? "Download selected (" + selected.size + ")" : "Download selected";
 }
 function renderMedia() {
+  const resolver = pageState.youtubeResolution;
+  const showResolver = resolver && resolver.videoId === youtubeVideoId(tab?.url) && resolver.phase !== "ready" &&
+    (resolver.phase !== "missing" || !list.some(item => item.youtubeId === resolver.videoId && item.hasMaster));
+  $("youtube-formats").hidden = !showResolver;
+  if (showResolver) {
+    $("youtube-format-status").textContent = resolver.phase === "loading" ? "Finding downloadable YouTube qualities…" :
+      resolver.phase === "missing" ? "For more YouTube qualities, install the free helper." : resolver.message;
+    $("youtube-helper").hidden = resolver.phase !== "missing";
+    $("youtube-extension-id").textContent = /^[a-p]{32}$/.test(api.runtime.id) ? " · Extension ID " + api.runtime.id : "";
+  }
   const ids = new Set(list.map(i => i.id));
   for (const id of selected) if (!ids.has(id)) selected.delete(id);
   for (const [id, row] of mediaRows) {
@@ -457,7 +468,7 @@ $("media-tab").onclick = () => show("media");
 $("jobs-tab").onclick = () => show("jobs");
 $("scan").onclick = async () => {
   $("scan").disabled = true;
-  try { await send("RESCAN_TAB"); await refreshMedia(); notify("Page scanned."); }
+  try { await send("RESCAN_TAB", {fresh:true}); await refreshMedia(); notify("Page scanned."); }
   catch (error) { notify(error.message); }
   finally { $("scan").disabled = false; }
 };

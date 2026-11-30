@@ -2,7 +2,7 @@
   "manifest_version": 3,
   "name": "ReelCatch Video Downloader",
   "short_name": "ReelCatch",
-  "version": "2.4.1",
+  "version": "2.4.2",
   "minimum_chrome_version": "127",
   "incognito": "split",
   "description": "Download videos, audio and captions, record a tab or window, recover expired links and check your saved files.",
@@ -21,7 +21,7 @@
   "side_panel": {"default_path": "panel.html?view=side"},
   "options_ui": {"page": "options.html", "open_in_tab": true},
   "content_security_policy": {"extension_pages": "script-src 'self' 'wasm-unsafe-eval'; worker-src 'self'; object-src 'self'"},
-  "permissions": ["webRequest", "webNavigation", "downloads", "storage", "offscreen", "contextMenus", "scripting", "sidePanel"],
+  "permissions": ["webRequest", "webNavigation", "downloads", "storage", "offscreen", "contextMenus", "scripting", "sidePanel", "nativeMessaging"],
   "optional_permissions": ["downloads.open", "notifications"],
   "host_permissions": ["http://*/*", "https://*/*"],
   "content_scripts": [{

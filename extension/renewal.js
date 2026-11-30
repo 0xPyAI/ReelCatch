@@ -11,7 +11,9 @@ export function renewedRecipe(recipe, catalog, choice, observed = new Set()) {
   }
   if (!card) throw new Error("The original video is no longer on the page.");
   let item = card;
-  if (recipe.routeId) {
+  if (old.youtubeExact) {
+    item = downloadSource(card, {...recipe.options, choice:"youtube-hls/" + old.youtubeExact.height}).item;
+  } else if (recipe.routeId) {
     const rendition = card.renditions?.find(r => r.id === recipe.routeId || sameResource(old.url, r.url));
     if (!rendition) throw new Error("The original rendition is no longer on the page.");
     item = downloadSource(card, {...recipe.options, choice:"observed/" + rendition.id}).item;

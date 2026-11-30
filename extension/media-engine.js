@@ -246,7 +246,7 @@ async function save(message, task, publish) {
         }
         writable = await (intermediate || file).createWritable();
         selected = await saveStream(url, choice, writable, {signal, fetchMedia, checkpoint:task.checkpoint, onChoice:(id, variant) => {
-          const locked = message.lockedQuality;
+          const locked = message.lockedQuality || item.youtubeExact;
           if (locked && ((locked.height && locked.height !== variant.height) || (locked.width && locked.width !== variant.width))) {
             throw new Error("The refreshed playlist changed the selected resolution.");
           }

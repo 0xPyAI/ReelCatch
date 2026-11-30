@@ -107,11 +107,18 @@ function initialData(html, name) {
 
 export function playerResponse(html) { return initialData(html, "ytInitialPlayerResponse"); }
 
-export async function playlistItem(entry, fetchMedia, signal) {
+export async function playlistItem(entry, fetchMedia, signal, resolveYoutube) {
   const url = address(entry.url);
   if (!url) throw new Error("This entry has an invalid URL.");
   const videoId = youtubeVideoId(url);
   if (videoId) {
+    if (resolveYoutube) {
+      try {
+        const item = await resolveYoutube(videoId);
+        signal?.throwIfAborted();
+        return mediaCatalog([{...item, id:item.url}], url).items[0];
+      } catch { signal?.throwIfAborted(); }
+    }
     const timeout = AbortSignal.timeout(15000);
     const response = playerResponse(await readText(await fetchMedia(url, {signal:signal ? AbortSignal.any([signal, timeout]) : timeout})));
     const media = response ? publishedYoutubeMedia(videoId, response) : [];

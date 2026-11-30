@@ -13,10 +13,13 @@ import {recordWatchTab} from "./watch-recording.js";
 import { mediaRequest, sessionFor } from "./media-request.js";
 import { availableQualities, downloadSource, mediaCatalog, signedResource, xMediaSource } from "./catalog.js";
 import {publishedYoutubeMedia, youtubeMediaSource, youtubeVideoId} from "./youtube.js";
+import {youtubeDownloadResolver} from "./youtube-downloads.js";
 import {instagramPostCode, publishedInstagramMedia} from "./instagram.js";
 import {identifyPlayingMedia} from "./player-format.js";
 
 const api = extensionApi();
+const resolveYoutube = youtubeDownloadResolver(api);
+const youtubeTabs = new Map();
 const action = api.action ?? api.browserAction;
 const backgroundPage = Boolean(api.runtime.getManifest?.().background?.page);
 let pageEngine;
@@ -99,6 +102,7 @@ function addCandidate(state, data, frame) {
   const url = mediaUrl(data.url);
   if (!url) return false;
   let current = data.instagramId && state.items.find(item => item.instagramId === data.instagramId);
+  if (data.youtubeResolved) current = state.items.find(i => i.youtubeResolved && i.youtubeId === data.youtubeId);
   current ||= state.items.find(item => item.url === url && (!data.instagramId || !item.instagramId));
   if (!current) {
     const identity = signedResource(url);
@@ -109,6 +113,14 @@ function addCandidate(state, data, frame) {
   const item = current || {id: data.instagramId || crypto.randomUUID(), url, ...format};
   let dirty = !current;
   const previousSources = item.declaredSources;
+  if (data.youtubeResolved) {
+    if (!item.youtubeResolved) { item.youtubeResolved = true; dirty = true; }
+    if (item.inlineDash !== data.inlineDash) { item.inlineDash = data.inlineDash; dirty = true; }
+    if (data.originalLanguage !== item.originalLanguage) { item.originalLanguage = data.originalLanguage; dirty = true; }
+    for (const field of ["youtubeExtra", "youtubeHeights"]) {
+      if (JSON.stringify(item[field]) !== JSON.stringify(data[field])) { item[field] = data[field]; dirty = true; }
+    }
+  }
   if (item.url !== url) { item.url = url; delete item.manifestChildren; delete item.declaredSources; dirty = true; }
   if (frame && item.frame !== frame) { item.frame = frame; dirty = true; }
   if (data.instagramId) {
@@ -311,6 +323,37 @@ async function readYoutube(sender) {
   if (items.length) await record(sender.tab.id, items, sender);
 }
 
+function readYoutubeDownloads(tab, fresh = false) {
+  const videoId = youtubeVideoId(tab.url);
+  if (!videoId) return;
+  const key = tab.id + "/" + videoId;
+  if (youtubeTabs.has(key)) return youtubeTabs.get(key);
+  const status = (phase, message = "") => inOrder(catalogKey(tab.id), async () => {
+    const state = await readCatalog(tab.id);
+    if (youtubeVideoId(state.pageUrl || tab.url) !== videoId) return;
+    state.youtubeResolution = {videoId, phase, message, at:Date.now()};
+    await storeCatalog(tab.id, state);
+  });
+  const run = async () => {
+    const previous = (await readCatalog(tab.id)).youtubeResolution;
+    if (!fresh && previous?.videoId === videoId && previous.phase !== "loading" &&
+        Date.now() - previous.at < (previous.phase === "ready" ? 900000 : 30000)) return;
+    await status("loading");
+    try {
+      const source = await resolveYoutube(videoId);
+      if (youtubeVideoId((await pageContext(tab.id)).url) !== videoId) return;
+      await record(tab.id, [{...source, youtubeFrameId:0}], {tab, frameId:0});
+      await status("ready");
+    } catch (error) {
+      const missing = /native (?:messaging host|application)|specified native|no such application|host.*forbidden/i.test(error.message);
+      await status(missing ? "missing" : "error", String(error.message).slice(0,200));
+    }
+  };
+  const pending = run().finally(() => youtubeTabs.delete(key));
+  youtubeTabs.set(key, pending);
+  return pending;
+}
+
 async function readInstagram(sender, message) {
   const source = mediaUrl(sender.url);
   if (!source) return;
@@ -402,6 +445,7 @@ async function refreshRecipe(recipe, choice) {
     if (youtubeVideoId(tab.url)) {
       const state = await readCatalog(tab.id);
       await readYoutube({tab, frameId:0, documentId:state.documentId});
+      if (recipe.item.youtubeResolved) await readYoutubeDownloads(tab, true);
     }
     const currentTab = await pageContext(tab.id);
     if (mediaUrl(currentTab.url) !== recipe.pageUrl) throw new Error("The original tab changed during recovery.");
@@ -462,7 +506,7 @@ async function findWatchSource(recipe, signal, recordProgress) {
   }
   try {
     signal.throwIfAborted();
-    const card = await playlistItem({url:pageUrl}, fetchMedia, signal);
+    const card = await playlistItem({url:pageUrl}, fetchMedia, signal, resolveYoutube);
     if (await usable(card)) return {card};
   } catch (error) {
     signal.throwIfAborted();
@@ -542,7 +586,8 @@ async function makeRecipe(card, input, settings, tab, pageText, batch) {
     item.poster = pictures.find(url => mediaUrl(url));
   }
   if (card.pagePreviewId && !item.title && tab.title) item.title = tab.title.replace(/ - YouTube$/, "");
-  const options = {...selected.options, sessionOrigin:sessionFor(tab.url, item.url, prefs.sessionMedia)};
+  const options = {...selected.options, audioLanguage:selected.options.audioLanguage || item.originalLanguage || "",
+    sessionOrigin:sessionFor(tab.url, item.url, prefs.sessionMedia)};
   if (options.intent === "record" && item.kind !== "hls") throw new Error("Live recording requires an HLS source.");
   let selectedText = "";
   if (!options.name && prefs.selector && tab.id != null && mediaUrl(tab.url) && prefs.template.includes("{selector}")) {
@@ -615,10 +660,12 @@ async function fromPanel(message) {
   if (type === "LIST") return catalogFor(await readCatalog(tabId)).items;
   if (type === "RESCAN_TAB") {
     await rescan(tabId);
+    const tab = await pageContext(tabId);
     if (message.fresh) {
-      const tab = await pageContext(tabId), state = await readCatalog(tabId);
+      const state = await readCatalog(tabId);
       if (youtubeVideoId(tab.url)) await readYoutube({tab, frameId:0, documentId:state.documentId});
     }
+    await readYoutubeDownloads(tab, !!message.fresh);
     await inOrder(catalogKey(tabId), async () => updateBadge(tabId, await readCatalog(tabId)));
     return true;
   }
@@ -702,7 +749,7 @@ async function fromPanel(message) {
           recipe.sourceKey = recipe.savedKey = recipe.playlistKey;
           return recipe;
         }
-        const item = e.itemId ? withCaptions(catalog.byId.get(e.itemId), state) : await playlistItem(e, fetchMedia);
+        const item = e.itemId ? withCaptions(catalog.byId.get(e.itemId), state) : await playlistItem(e, fetchMedia, undefined, resolveYoutube);
         return makeRecipe(item, input, settings, tab, pageText, batch);
       }));
       for (const [n, r] of resolved.entries()) {
