@@ -752,7 +752,9 @@ async function createInput(playlist, variant, signal, settings) {
       isobmff: { resolveKeyId: () => { throw new Error(drmMessage); } },
     },
   });
-  return {input};
+  const main = media.get(variant.url) || media.values().next().value;
+  const duration = main.lines.reduce((sum, line) => sum + (line.startsWith("#EXTINF:") ? parseFloat(line.slice(8)) || 0 : 0), 0);
+  return {input, duration};
 }
 
 export async function saveHls(url, choiceId, writable, settings = {}) {
@@ -764,6 +766,7 @@ export async function saveHls(url, choiceId, writable, settings = {}) {
   let conversion;
   let output;
   let recording;
+  let duration;
   try {
     if (!recordLive && settings.waitIfPaused) await whenResumed(settings.waitIfPaused, active);
     let playlist = await readPlaylist(url, active, {fetchMedia: settings.fetchMedia});
@@ -778,8 +781,8 @@ export async function saveHls(url, choiceId, writable, settings = {}) {
     const variant = !choiceId || choiceId === "auto"
       ? preferredVideoChoice(options, settings.qualityHeight) : options.find(item => item.id === choiceId);
     if (!variant) throw new Error("This quality is no longer available. Refresh the list of qualities.");
-    settings.onChoice?.(audioChoice || variant.id);
-    ({input, recording} = await createInput(playlist, variant, active, settings));
+    settings.onChoice?.(audioChoice || variant.id, variant);
+    ({input, recording, duration} = await createInput(playlist, variant, active, settings));
     const video = await input.getPrimaryVideoTrack();
     const audio = await audioForInput(input, video, settings.audioLanguage);
     if (!video && !audio) throw new Error("The HLS playlist contains no supported video or audio.");
@@ -805,6 +808,10 @@ export async function saveHls(url, choiceId, writable, settings = {}) {
       await conversion.execute();
       active.throwIfAborted();
       recording?.finish();
+      const codecs = variant.fields?.get("CODECS") || "";
+      return {video:!!video || !!variant.height, audio:!!audio || !!variant.fields?.get("AUDIO") || !!audioChoice || /(?:mp4a|aac|opus|ac-3|ec-3)/i.test(codecs),
+        width:variant.width || (video && await video.getDisplayWidth()), height:variant.height || (video && await video.getDisplayHeight()), duration,
+        language:audio && await audio.getLanguageCode()};
     } finally {
       active.removeEventListener("abort", cancel);
     }

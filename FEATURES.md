@@ -1,4 +1,4 @@
-# ReelCatch 2.2 and Video DownloadHelper
+# ReelCatch and Video DownloadHelper
 
 Comparison checked on November 29, 2026 against the current Premium page, the publisher’s help center, the Chrome Web Store listing, and the installed Brave extension version 10.7.9.2.
 
@@ -21,7 +21,9 @@ The Premium page and the publisher’s restriction guide establish the plan boun
 | VOD and live | Direct files, HLS, static MP4 DASH, selectable quality with source-based size estimates, separate A/V merge, and rolling HLS recording with a timer or manual finish. | Dynamic DASH, multi-period DASH, and HLS feeds containing only partial segments are outstanding formats. |
 | Audio and formats | MP3 at 128, 192 or 320 kbps, M4A, optional title and cover art, MP4/MKV/WebM export, browser transcoding, named highlights and preferred audio languages. | Encoding support varies by browser and hardware. Each audio-only export contains one selected soundtrack. |
 | Captions | Detect eligible HTML/HLS/DASH text tracks, choose a language, embed WebVTT, or export SRT/VTT separately. | Burned-in, image-only, and live captions need a different capture path. Embedded WebVTT playback varies by player. |
-| Queue and history | M3U/PLS and page playlist selection, saved-file checks, adjustable concurrency, opt-in VOD restart recovery, pause, retry, progress, notifications and searchable history. | Recovery needs a reachable source and disk space. Changes to the manifest or segment addresses start a fresh set of cached parts. |
+| Queue and history | M3U/PLS and page playlist selection, saved-file checks, adjustable concurrency, expired-link recovery, opt-in VOD restart recovery, pause, retry, progress, notifications and searchable history. | Link renewal needs the original video tab. Reuse across changed manifests or signed segment URLs needs a matching strong validator from the server. |
+| Display recording and diagnostics | Choose a tab or window in the browser, preview shared audio availability, and record to a local file. Empty media lists show observations from the current page. | Browsers and operating systems offer different capture sources and audio options. |
+| Finished-file verification | Check readable media samples, resolution, duration, track presence and declared audio languages. Inspect an original saved directly by the browser through the local file picker. | Checks use the source metadata available for the selected output. |
 | Naming and preferences | Rename, Save As, per-site formats/quality/subfolders, filename templates, page text selectors, theme, popup width, text size, sorting, optional history and settings backup. | ReelCatch uses its own JSON settings schema. Video DownloadHelper’s TOML rule files need to be translated into ReelCatch rules. |
 | Login and privacy | Native file downloads, anonymous stream fetches, optional exact-origin browser session per site, local processing, and private-window job isolation. | Sources requiring site-specific headers or commercial DRM licenses remain outside coverage. |
 
@@ -33,13 +35,12 @@ These additions would extend the current download and recording tools.
 
 | Priority | Suggested feature | What it would do |
 | --- | --- | --- |
-| 1 | Reconnect interrupted jobs to renewed links | Reattach a restarted job to fresh publisher URLs after the original signed source expires. |
-| 2 | Free-space and variable-bitrate estimates | Compare estimated temporary disk needs with available storage and show a size range for variable-bitrate sources. |
-| 3 | Download integrity and repair | Check the final duration, audio/video track presence, and segment continuity. Identify gaps and retry recoverable segments. |
-| 4 | Dynamic and multi-period DASH | Record live DASH and handle on-demand presentations split across periods. |
-| 5 | Recurring live recordings | Schedule a start time, maximum duration, and end padding for a chosen stream. Report missed recordings when Brave was closed. |
-| 6 | Multiple soundtracks and subtitle languages in one file | Build an archive MKV with selected commentary tracks, original audio, and several subtitle languages. |
-| 7 | Bandwidth cap and queue priority | Limit throughput during calls, pause lower-priority items, and move an urgent download to the front. |
-| 8 | Local transcription | Generate captions on the device for a video with no supplied text track. Let the user review and correct the transcript. |
-| 9 | Episode numbering | Apply a series name and episode numbers to the selected playlist entries. |
-| 10 | Chapter export | Save the named highlight markers as chapters in one file. |
+| 1 | Free-space and variable-bitrate estimates | Compare estimated temporary disk needs with available storage and show a size range for variable-bitrate sources. |
+| 2 | Repair gaps in a saved stream | Identify missing intervals and retry individual recoverable segments. |
+| 3 | Dynamic and multi-period DASH | Record live DASH and handle on-demand presentations split across periods. |
+| 4 | Recurring live recordings | Schedule a start time, maximum duration, and end padding for a chosen stream. Report missed recordings when Brave was closed. |
+| 5 | Multiple soundtracks and subtitle languages in one file | Build an archive MKV with selected commentary tracks, original audio, and several subtitle languages. |
+| 6 | Bandwidth cap and queue priority | Limit throughput during calls, pause lower-priority items, and move an urgent download to the front. |
+| 7 | Local transcription | Generate captions on the device for a video with no supplied text track. Let the user review and correct the transcript. |
+| 8 | Episode numbering | Apply a series name and episode numbers to the selected playlist entries. |
+| 9 | Chapter export | Save the named highlight markers as chapters in one file. |

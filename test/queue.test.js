@@ -99,6 +99,50 @@ test("restart recovery restores the same stream job after losing session storage
   await mgr.pump();
 });
 
+test("in-flight renewal keeps one job and locks its quality; canceling a rescan prevents a restart", async t => {
+  const local = store(), session = store(), starts = [];
+  globalThis.chrome = {storage:{local,session},runtime:{getURL:s=>"chrome-extension://queue/"+s,getContexts:async()=>[]}};
+  t.after(() => { delete globalThis.chrome; });
+  let enter, unlock;
+  const fresh = new Promise(resolve => { unlock = resolve; });
+  const entered = new Promise(resolve => { enter = resolve; });
+  const recipe = {item:{kind:"hls",url:"https://cdn.example/stream.m3u8?Signature=old"},pageUrl:"https://site.example/watch",
+    sourceTabId:3,options:normalizeOptions({}),process:true,sourceKey:"asset",filename:"movie.mp4"};
+  let calls = 0;
+  const engine = async m => { if (m.action === "start") starts.push(m); };
+  const refresh = async (r, choice) => {
+    calls++;
+    if (r.sourceKey === "cancel") { enter(); await fresh; }
+    return {...r,item:{...r.item,url:r.item.url.replace("old","new")},options:{...r.options,choice:choice.id},lockedQuality:choice,renewed:true};
+  };
+  const manager = createJobs(engine,async()=>{},false,async()=>false,refresh);
+  async function waitStarts(n) {
+    for (let i=0; starts.length<n && i<100; i++) await delay(3);
+    assert.equal(starts.length,n);
+  }
+  const [id] = await manager.add([recipe]);
+  await waitStarts(1);
+  const expired = {type:"STREAM_ERROR",expired:true,error:"HTTP 403",choice:{id:"v-2-720-500000",height:720}};
+  await manager.fromEngine({...expired,id});
+  await waitStarts(2);
+  assert.equal(starts[1].id,id);
+  assert.equal(starts[1].choice,expired.choice.id);
+  assert.equal(starts[1].checkpoint,true);
+  assert.equal(starts[1].url,recipe.item.url.replace("old","new"));
+  await manager.fromEngine({...expired,id});
+  assert.equal((await manager.list())[0].status,"failed");
+  assert.equal(calls,1);
+  const [second] = await manager.add([{...recipe,sourceKey:"cancel"}]);
+  await waitStarts(3);
+  const scanning = manager.fromEngine({...expired,id:second});
+  await entered;
+  await manager.control("CANCEL",second);
+  unlock(); await scanning; await manager.pump();
+  assert.equal((await manager.list()).find(j=>j.id===second).status,"canceled");
+  assert.equal(starts.length,3);
+  assert.doesNotMatch(JSON.stringify(local.data),/Signature=/);
+});
+
 test("playlist skips an existing rendition across quality settings and requeues a removed or different output", async t => {
   const local = store(), session = store(), native = new Map([[1,{state:"complete",exists:true}]]);
   globalThis.chrome = {storage:{local,session},runtime:{getURL:s=>s,getContexts:async()=>[]},

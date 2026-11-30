@@ -1,10 +1,10 @@
 # ReelCatch Video Downloader for Chromium and Firefox
 
-ReelCatch 2.3 is free for everyone. Every download, preview, recording, conversion and subtitle feature runs locally and is available without an account or subscription. There is no download allowance, cooldown or fixed batch size.
+ReelCatch 2.4 is free for everyone. Every download, preview, recording, conversion and subtitle feature runs locally and is available without an account or subscription. There is no download allowance, cooldown or fixed batch size.
 
 ## Install or update
 
-The release includes a Chromium ZIP and a Firefox XPI. To recreate the packages from a source checkout, run `npm ci` and `npm run build` in the project root.
+The published 2.3.3 packages are linked below. To build 2.4.0 from this checkout, run `npm ci` and `npm run build` in the project root. The resulting packages are `dist/reelcatch-chromium-2.4.0.zip` and `dist/reelcatch-firefox-2.4.0.xpi`.
 
 ### Chromium desktop
 
@@ -28,6 +28,10 @@ The release includes a Chromium ZIP and a Firefox XPI. To recreate the packages 
 | Export audio or video | Choose MP3 at 128, 192 or 320 kbps in the quality dropdown. Under **···**, MP3 and M4A can embed a title and available JPEG or PNG cover art. Video outputs include MP4, MKV and WebM. |
 | Save highlights | Choose **··· → Open player → Highlights**. Mark a start and an end during playback, give the clip a name, and click **Add highlight**. **Download highlights** queues each marked range as its own file. You can also enter exact seconds under **Clip a time range**. |
 | Test a media link | Choose **··· → Check link**. ReelCatch reads the selected playlist and samples its first media data. If a check fails, **Rescan & recheck** looks for a refreshed link and keeps the chosen quality when it is still available. |
+| Recover an expired link | Keep the original video page open. When a file, playlist or segment request expires, ReelCatch scans that tab and retries the same job with its selected rendition. The Downloads row shows when it is looking for a fresh link. |
+| Understand an empty list | **On this page** reports what ReelCatch observed, including a player waiting for playback, a temporary player address, stream fragments, protected playback, or missing site access. |
+| Record a tab or window | Choose **Record → Choose tab or window**, select a source in the browser, and check the preview and audio status. Click **Start recording**, then **Stop & save**. Ending sharing also saves an active recording. Keep the recorder tab open. Available surfaces and shared audio depend on the browser and operating system. |
+| Check the saved video | **Downloads** shows the measured resolution, duration and audio tracks, plus warnings about missing or unreadable media. Source-file downloads normally preserve the original bytes. If the browser needs to save directly, choose **More actions → Check saved file** and select the downloaded file for a local check. |
 | Download captions | In **Options**, select a subtitle track to include in a video, or choose **Save subtitles separately** for a WebVTT or SRT file. Separate subtitles also work with players that don't display embedded WebVTT. |
 | Record a live HLS broadcast | Choose **Options → Record live HLS**. Set a duration or click **Finish & save** in Downloads. Recording starts at the newest complete segment. **Cancel** discards the recording. |
 | Queue several items | Use **Select** on a video page or **Add links** to paste direct media and playlist URLs separated by new lines or commas. Pasting multiple links for the same X video queues it once. Choose how many jobs run at once in **Settings**. The rest wait in the queue. |
@@ -38,6 +42,8 @@ The release includes a Chromium ZIP and a Firefox XPI. To recreate the packages 
 Subfolders are relative to the browser’s Downloads directory. A filename template can use a title, site, date, time, format, quality label, or text matched by a site-specific CSS selector. Settings can be exported and imported as JSON.
 
 ## Compatibility and local data
+
+ReelCatch 2.4.0 was tested in Brave and Firefox on Windows with expiring HLS and DASH links. Both browsers recovered the selected rendition, and the original-file downloads matched the source byte for byte. The recorder produced a WebM with shared audio in Brave and a video-only WebM from a simulated display source in Firefox.
 
 ReelCatch 2.3.3 was tested in Brave and Firefox. The MDN video demo displayed one card with MP4 and WebM choices. The Media Chrome demo exposed its HLS stream, and a multi-player page retained all eight initial videos and a ninth added after load. [https://interactive-examples.mdn.mozilla.net/pages/tabbed/video.html](https://interactive-examples.mdn.mozilla.net/pages/tabbed/video.html) · [https://www.media-chrome.org/](https://www.media-chrome.org/)
 
@@ -54,7 +60,7 @@ ReelCatch 2.3.0 was tested on Windows with Brave 1.100, Chrome 158, Edge 158 and
 - Caption sources include HTML text tracks, HLS WebVTT, and supported DASH WebVTT and TTML tracks. Source captions must be available as text. Live captions, image-based subtitles, and closed captions painted into the video are outside the current capture path.
 - Container changes copy compatible tracks and use available browser codecs where conversion is needed. MP3 and AAC software encoders ship in the extension. Video transcoding availability depends on the browser and the machine. An existing subtitle inside a source file is preserved by an original-file download. When converting, select an available text track to include it.
 - Stream fetches are anonymous by default. An optional site rule uses the regular browser session when the detected media and page share the same HTTPS origin. Other origins stay anonymous. ReelCatch does not read cookies or replay custom authorization headers. Browser cookie policy still applies. DRM license processing is outside the supported formats.
-- Source links are session-only by default. Opting into restart recovery keeps the unfinished stream’s source links and completed media parts on this device until the download ends. The saved manifest must still be reachable. ReelCatch reads the current manifest and reuses completed responses for the same manifest, URL and byte range. Live recordings, private windows and history-off jobs use session-only processing.
+- Source links are session-only by default. During an active on-demand stream download, completed responses can be reused for the same manifest, URL and byte range. Across changed manifests or recognized signed URLs, ReelCatch reuses a part when the source confirms its strong ETag. Opting into restart recovery also keeps the unfinished stream recipe across browser restarts. Expired-link recovery needs the original tab and a matching source. Temporary parts are cleared when the job ends.
 - History can retain filenames, status and a fingerprint of the chosen output. The browser maintains its own download history. Saved-file detection needs the matching history entry and a file the browser still lists as present.
 - Saving, converting and checkpointing large streams needs temporary local disk space. Keep the browser open during live recording. Interrupted output assembly starts again from available media parts when restart recovery is enabled.
 

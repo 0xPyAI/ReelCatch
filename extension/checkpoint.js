@@ -1,3 +1,5 @@
+import {signedResource} from "./catalog.js";
+
 const prefix = "reelcatch-vod-";
 
 async function digest(value) {
@@ -45,18 +47,37 @@ export function createCheckpoint(id) {
         if (!enabled) return fetchMedia(input, init);
         const url = typeof input === "string" ? input : input.url || input.href;
         const range = new Headers(init.headers || input.headers).get("range") || "";
-        const key = await digest(JSON.stringify([scope, url, range]));
+        const [key, reusable] = await Promise.all([
+          digest(JSON.stringify([scope, url, range])), digest(JSON.stringify(["validator", signedResource(url) || url, range]))
+        ]);
         init.signal?.throwIfAborted();
-        try {
-          const index = await (await dir.getFileHandle(key)).getFile();
-          const meta = JSON.parse(await index.text());
-          const file = await (await dir.getFileHandle(meta.body)).getFile();
-          if (file.size > 0 && file.size === meta.size) return new Response(file, {status:meta.status, headers:meta.headers});
-        } catch { /* The part may be new or its previous write was interrupted. */ }
-        const res = await fetchMedia(input, init);
+        async function cached(name) {
+          try {
+            const index = await (await dir.getFileHandle(name)).getFile();
+            const meta = JSON.parse(await index.text());
+            const file = await (await dir.getFileHandle(meta.body)).getFile();
+            if (file.size > 0 && file.size === meta.size) return {meta, file};
+          } catch { /* The part can be new or an earlier write incomplete. */ }
+        }
+        const asResponse = part => new Response(part.file, {status:part.meta.status, headers:part.meta.headers});
+        const exact = await cached(key);
+        if (exact) return asResponse(exact);
+        // Across changed manifests or signed URLs, the origin must confirm the same bytes.
+        const prior = await cached(reusable);
+        let res;
+        if (prior?.meta.etag) {
+          const headers = new Headers(init.headers || input.headers);
+          headers.set("If-None-Match", prior.meta.etag);
+          res = await fetchMedia(input, {...init, headers, cache:"no-store"});
+          if (res.status === 304 && res.headers.get("etag") === prior.meta.etag) return asResponse(prior);
+          if (res.status === 304 || res.status === 412) { await res.body?.cancel(); res = null; }
+        }
+        res ||= await fetchMedia(input, init);
         if (!enabled || ![200,206].includes(res.status) || !res.body) return res;
         const span = /^bytes (\d+)-(\d+)\/(?:\d+|\*)$/i.exec(res.headers.get("content-range") || "");
         if (res.status === 206 && !span) return res;
+        const requested = /^bytes=(\d+)-(\d*)$/i.exec(range);
+        if (span && requested && (Number(span[1]) !== Number(requested[1]) || requested[2] && Number(span[2]) > Number(requested[2]))) return res;
         const expected = span ? Number(span[2]) - Number(span[1]) + 1
           : res.headers.has("content-length") && !res.headers.has("content-encoding") ? Number(res.headers.get("content-length")) : null;
         const body = "part-" + crypto.randomUUID();
@@ -84,9 +105,14 @@ export function createCheckpoint(id) {
           try {
             if (!sink || !complete || !enabled || !size || (expected !== null && size !== expected)) throw new Error();
             await sink.close();
-            writer = await (await dir.getFileHandle(key, {create:true})).createWritable();
-            await writer.write(JSON.stringify({body, size, headers:{...headers,"content-length":String(size)}, status:res.status}));
-            await writer.close();
+            const tag = res.headers.get("etag");
+            const etag = /^"[^"]*"$/.test(tag || "") ? tag : undefined;
+            const meta = JSON.stringify({body, size, etag, headers:{...headers,"content-length":String(size)}, status:res.status});
+            for (const index of etag ? [key,reusable] : [key]) {
+              writer = await (await dir.getFileHandle(index, {create:true})).createWritable();
+              await writer.write(meta);
+              await writer.close();
+            }
           } catch {
             await writer?.abort().catch(() => {});
             await sink?.abort().catch(() => {});

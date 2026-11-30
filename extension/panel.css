@@ -1,5 +1,12 @@
 :root { color-scheme: light dark; font: 14px/1.45 Inter, "Segoe UI", sans-serif; color: #172b25; background: #f4f6f1; --paper:#f4f6f1; --card:#fff; --ink:#172b25; --muted:#54645c; --line:#d6dfd5; --brand:#175343; --on-brand:#fff; --mint:#dcefe1; --mint-ink:#24583e; --danger:#903a24; }
 * { box-sizing:border-box; }
+.recorder > main { padding:clamp(20px,5vw,48px) 18px; }
+.recorder section { display:grid; gap:14px; background:var(--card); border:1px solid var(--line); border-radius:12px; padding:20px; }
+.recorder section p { margin:0; }
+.recorder video { background:#131916; width:100%; max-height:48vh; aspect-ratio:16/9; border-radius:6px; }
+.recorder input[type=text] { width:100%; }
+.file-check { margin:7px 0; font-size:12px; color:var(--muted); }
+.file-check[data-status=warning] { color:var(--danger); }
 body { margin:0; width:396px; max-width:100vw; min-width:280px; color:var(--ink); background:var(--paper); }
 html.side body { width:100%; }
 main { margin:auto; max-width:600px; padding:18px 16px 14px; }
@@ -50,7 +57,7 @@ progress { width:100%; height:6px; margin:12px 0 0; accent-color:var(--brand); }
 :root[data-theme=dark] { color-scheme:dark; color:#e5f0e6; background:#14201b; --paper:#14201b; --card:#1e2b25; --ink:#e5f0e6; --muted:#adc0b2; --line:#35453a; --brand:#a4ddb6; --on-brand:#163c2a; --mint:#2c4837; --mint-ink:#c6eacb; --danger:#ffb39d; }
 :root[data-theme=light] { color-scheme:light; }
 .tools,.batch-bar,.history-tools,.dialog-heading,.pair { display:flex; align-items:center; gap:8px; }
-.tools { justify-content:flex-end; }
+.tools { justify-content:flex-end; flex-wrap:wrap; }
 .tools button:first-child { margin-right:auto; }
 .history-tools,.batch-bar { margin-bottom:10px; }
 .history-tools input { flex:1; }

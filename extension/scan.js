@@ -25,6 +25,8 @@
   let timer;
   let lastScan;
   let lastPageCaptions = '[]';
+  let lastFacts;
+  let sawFragments = false;
 
   function mediaUrl(value) {
     if (typeof value !== 'string' || !value.trim() || value.startsWith('#') || value.length > 16384) return null;
@@ -46,9 +48,11 @@
 
   function add(changes, url, fields, rank, player = false) {
     if (!url) return;
+    changes.observed?.add(url.href);
     const previous = seen.get(url.href);
     const item = { ...previous?.item, url: url.href };
     if (fields.playingType) item.playingType = fields.playingType;
+    if (fields.hasAudio) item.hasAudio = true;
     let titleRank = previous?.titleRank || 0;
     if (fields.title && rank >= titleRank) {
       item.title = fields.title.trim().slice(0, 240);
@@ -126,7 +130,8 @@
     addSources(changes, children.length ? children : elementSources(player), fields, rank, true);
     const playingType = current && player.readyState >= 1 && !player.mediaKeys && !mediaHint(current, player.getAttribute('type'))
       ? (player.videoWidth ? 'video' : player.localName === 'audio' ? 'audio' : undefined) : undefined;
-    add(changes, current, { ...fields, playingType, width: player.videoWidth, height: player.videoHeight, duration: player.duration }, rank, true);
+    const hasAudio = player.audioTracks?.length > 0 || player.mozHasAudio === true || player.webkitAudioDecodedByteCount > 0;
+    add(changes, current, { ...fields, playingType, hasAudio, width: player.videoWidth, height: player.videoHeight, duration: player.duration }, rank, true);
   }
 
   function allPlayers(selector) {
@@ -357,7 +362,7 @@
     }
   }
 
-  async function flush() {
+  async function flush(reportSources = false) {
     clearTimeout(timer);
     timer = undefined;
     checkPage();
@@ -365,6 +370,7 @@
     const budget = {characters: 1024 * 1024, nodes: 5000};
     for (const {url, mime} of timedMedia.values()) add(changes, url, {mime}, 0);
     timedMedia.clear();
+    if (reportSources) changes.observed = new Set();
     // An inserted container and its descendants can appear in the same mutation delivery.
     for (const root of roots) {
       if (!root.isConnected) continue;
@@ -384,13 +390,24 @@
         instagramDirty = false;
       }
       const players = allPlayers('video, audio');
+      const facts = {
+        player: players.length > 0,
+        started: players.some(p => p.paused === false || p.currentTime > 0),
+        temporary: players.some(p => !!p.srcObject || /^(?:blob|mediasource):/.test(p.currentSrc || p.getAttribute('src') || '')),
+        protected: players.some(p => !!p.mediaKeys),
+        fragments: sawFragments
+      };
+      const factString = JSON.stringify(facts);
+      const factsChanged = lastFacts !== factString;
+      lastFacts = factString;
       const only = players.length === 1 ? players[0] : null;
       const pageCaptions = only && (only.currentSrc || only.getAttribute('src') || '').startsWith('blob:') ? captionsOf(only) : [];
       const serialized = JSON.stringify(pageCaptions);
       const pageChanged = serialized !== lastPageCaptions;
       lastPageCaptions = serialized;
-      for (let i = 0; i < items.length || (i === 0 && pageChanged); i += 32) {
+      for (let i = 0; i < items.length || (i === 0 && (pageChanged || factsChanged)); i += 32) {
         const message = { type: 'DISCOVER', items: items.slice(i, i + 32) };
+        if (i === 0 && factsChanged) message.facts = facts;
         if (i === 0 && pageChanged) message.pageCaptions = pageCaptions;
         await api.runtime.sendMessage(message);
       }
@@ -398,6 +415,7 @@
     } catch {
       // The document may survive an extension reload. A rescan can submit fresh results.
     }
+    if (reportSources) return [...changes.observed];
   }
 
   function enqueue(root) {
@@ -414,16 +432,17 @@
     if (timer === undefined) timer = setTimeout(flush, 100);
   }
 
-  function rescan() {
+  function rescan(reportSources = false) {
     checkPage();
     seen.clear();
     instagramDirty = instagram;
     instagramLookup = instagram;
     collectResources(performance.getEntriesByType('resource'));
     lastPageCaptions = null;
+    lastFacts = null;
     roots.clear();
     roots.add(document);
-    return flush();
+    return flush(reportSources);
   }
 
   // Resource Timing also sees completed fetches when the extension opened after playback began.
@@ -433,6 +452,11 @@
       if (entry.startTime < resourceSince || (status && (status < 200 || status >= 300 || status === 204 || status === 205))) continue;
       const mime = entry.contentType || '';
       const url = mediaUrl(entry.name);
+      if (!sawFragments && url && !['script','img','css','link'].includes(entry.initiatorType) &&
+          /\.(?:m4s|cmfv|cmfa|m2ts|ts)$/i.test(url.pathname) && !/(?:javascript|ecmascript|text\/html)/i.test(mime)) {
+        sawFragments = true;
+        if (timer === undefined) timer = setTimeout(flush, 100);
+      }
       // The worker checks MIME and extension together, including text/plain HLS and XML DASH.
       if (!mediaHint(url, mime)) continue;
       if (url.searchParams.has('bytestart') || url.searchParams.has('byteend') || /^(?:bytes=)?\d+-\d*$/i.test(url.searchParams.get('range') || '')) continue;
@@ -464,7 +488,7 @@
       attributeFilter:['src','srcset','data','poster','type','href','content','property','name','rel','as','download','title','aria-label',
         'kind','label','size','srclang','default','itemprop','itemtype','data-src','data-lazy-src','data-original','data-poster','data-type','data-res',
         'data-video-src','data-video-url','data-hls-src','data-dash-src','data-sources','data-setup']});
-    const events = ['loadstart','loadedmetadata','durationchange','resize','emptied','play'];
+    const events = ['loadstart','loadedmetadata','durationchange','resize','emptied','play','encrypted','playing'];
     const onMedia = ({target, type}) => {
       if (target.localName !== 'video' && target.localName !== 'audio') return;
       if (instagram) { instagramDirty = true; if (type === 'play') instagramLookup = true; }
@@ -484,6 +508,8 @@
     seen.clear();
     timedMedia.clear();
     resourceSince = performance.now();
+    sawFragments = false;
+    lastFacts = null;
     instagramDirty = instagram;
     instagramLookup = instagram;
     lastPageCaptions = '[]';
@@ -525,8 +551,8 @@
       return false;
     }
     if (message?.type !== 'RESCAN') return;
-    if (!message.token || lastScan?.token !== message.token) lastScan = {token:message.token, result:rescan()};
-    lastScan.result.then(() => reply({ ok: true }), () => reply({ ok: false }));
+    if (!message.token || lastScan?.token !== message.token) lastScan = {token:message.token, result:rescan(message.reportSources === true)};
+    lastScan.result.then(observed => reply(observed ? {ok:true, observed} : {ok:true}), () => reply({ok:false}));
     return true;
   });
   globalThis[installKey] = rescan;

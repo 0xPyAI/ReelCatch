@@ -1,5 +1,8 @@
 import {extensionApi, hasOffscreenDocument} from "./platform.js";
-import { classifyMedia, fromResponse } from "./discovery.js";
+import { classifyMedia, fromResponse, isMediaFragment, safeFilename } from "./discovery.js";
+import {captureFile, pruneCaptures} from "./capture-store.js";
+import {scanFacts} from "./diagnostics.js";
+import {renewedRecipe} from "./renewal.js";
 import { defaultTitle, downloadPath, hostOf, normalizeOptions, outputDetails, readSettings, siteSettings } from "./preferences.js";
 import {outputKey} from "./output-key.js";
 import { createJobs } from "./jobs.js";
@@ -17,9 +20,11 @@ let pageEngine;
 const httpPages = ["http://*/*", "https://*/*"];
 const embeddedDocument = /^(?:about:(?:blank|srcdoc)(?:[?#]|$)|blob:https?:\/\/|data:text\/html(?:[;,]|$))/i;
 const panelUrl = api.runtime.getURL("panel.html");
+const recorderUrl = api.runtime.getURL("recorder.html");
 const workerUrl = api.runtime.getURL("offscreen.html");
 const queues = new Map();
 const upcomingMedia = new Map();
+const fragmentTabs = new Set();
 const pendingFormats = new Map();
 let creatingDocument;
 
@@ -122,6 +127,7 @@ function addCandidate(state, data, frame) {
     bytes: data.bytes, width: data.width, height: data.height, duration: data.duration,
     youtubeId:data.youtubeId, youtubeFrameId:data.youtubeFrameId, bitrate:data.bitrate, language:data.language
   };
+  if (data.hasAudio === true && !item.hasAudio) { item.hasAudio = true; dirty = true; }
   for (const [key, val] of Object.entries(properties)) {
     const value = typeof val === "string" ? val.trim().slice(0, 240) : val;
     if ((typeof value === "string" && value || typeof value === "number" && Number.isFinite(value) && value > 0)
@@ -134,7 +140,7 @@ function addCandidate(state, data, frame) {
   return dirty;
 }
 
-function record(id, items, source, pageCaptions) {
+function record(id, items, source, pageCaptions, facts) {
   return inOrder(catalogKey(id), async () => {
     const state = await readCatalog(id);
     if (source.tab && source.frameId === 0) {
@@ -159,6 +165,15 @@ function record(id, items, source, pageCaptions) {
     }
     let changed = false;
     const frame = source.documentId || ("frame-" + (source.frameId || 0));
+    if (facts) {
+      state.scanFrames ||= {};
+      const next = scanFacts(facts);
+      if (JSON.stringify(state.scanFrames[source.frameId || 0]) !== JSON.stringify(next) || state.scanUnavailable) {
+        state.scanFrames[source.frameId || 0] = next;
+        delete state.scanUnavailable;
+        changed = true;
+      }
+    }
     if (Array.isArray(pageCaptions)) {
       state.frameCaptions ||= {};
       const refs = captionSources(pageCaptions);
@@ -177,9 +192,9 @@ function record(id, items, source, pageCaptions) {
   });
 }
 
-async function discover(sender, items, captions) {
+async function discover(sender, items, captions, facts) {
   const tabId = sender.tab.id, source = {...sender,timeStamp:Date.now()};
-  const unknown = await record(tabId, items, source, captions);
+  const unknown = await record(tabId, items, source, captions, facts);
   if (!unknown?.length) return;
   await Promise.all(unknown.map(async item => {
     const key = JSON.stringify([tabId,sender.documentId || sender.frameId,item.url,item.playingType]);
@@ -195,11 +210,22 @@ async function discover(sender, items, captions) {
 }
 
 function navigate(details, sameDocument) {
-  if (details.frameId !== 0 || details.tabId < 0) return;
+  if (details.tabId < 0) return;
+  if (details.frameId !== 0) {
+    inOrder(catalogKey(details.tabId), async () => {
+      const state = await readCatalog(details.tabId);
+      if (state.scanFrames?.[details.frameId]) {
+        delete state.scanFrames[details.frameId];
+        await storeCatalog(details.tabId, state);
+      }
+    }).catch(console.error);
+    return;
+  }
   inOrder(catalogKey(details.tabId), async () => {
     const url = mediaUrl(details.url);
     const previous = await readCatalog(details.tabId);
     if (sameDocument && url === previous.pageUrl) return;
+    fragmentTabs.delete(details.tabId);
     const state = {pageUrl: url, documentId: details.documentId, since: details.timeStamp, items: []};
     // Main-frame headers arrive before commit, including on extensionless media URLs.
     const upcoming = upcomingMedia.get(details.tabId);
@@ -212,6 +238,7 @@ function navigate(details, sameDocument) {
 api.webNavigation.onCommitted.addListener(d => navigate(d, false));
 api.webNavigation.onHistoryStateUpdated.addListener(d => navigate(d, true));
 api.tabs.onRemoved.addListener(id => {
+  fragmentTabs.delete(id);
   upcomingMedia.delete(id);
   inOrder(catalogKey(id), () => api.storage.session.remove(catalogKey(id))).catch(console.error);
 });
@@ -224,26 +251,45 @@ api.webRequest.onHeadersReceived.addListener(details => {
     return;
   }
   if (item) record(details.tabId, [item], details).catch(console.error);
+  else if (!fragmentTabs.has(details.tabId) && !["script","stylesheet","image","font"].includes(details.type) &&
+      details.statusCode >= 200 && details.statusCode < 300 && isMediaFragment(details.url, details.responseHeaders?.find(h => h.name.toLowerCase() === "content-type")?.value)) {
+    fragmentTabs.add(details.tabId);
+    inOrder(catalogKey(details.tabId), async () => {
+      const state = await readCatalog(details.tabId);
+      if (details.timeStamp < state.since || state.fragments) return;
+      state.fragments = true;
+      await storeCatalog(details.tabId, state);
+    }).catch(console.error);
+  }
 }, {urls: httpPages}, ["responseHeaders"]);
 
-async function rescan(id) {
+async function rescan(id, reportSources = false) {
   const frames = await api.webNavigation.getAllFrames({tabId:id}).catch(() => []);
-  const message = {type:"RESCAN",token:crypto.randomUUID()};
+  const message = {type:"RESCAN",token:crypto.randomUUID(),reportSources};
   async function scan(address) {
     const reply = await api.tabs.sendMessage(id, message, address);
     if (!reply?.ok) throw new Error("The frame could not finish scanning.");
+    return Array.isArray(reply.observed) ? reply.observed : [];
   }
   const webFrames = (frames || []).filter(f => mediaUrl(f.url) || (f.parentFrameId >= 0 && embeddedDocument.test(f.url)));
   const visits = webFrames.map(async frame => {
     const address = frame.documentId ? {documentId:frame.documentId} : {frameId:frame.frameId};
-    try { await scan(address); return; } catch { /* This frame may predate installation. */ }
+    try { return await scan(address); } catch { /* This frame may predate installation. */ }
     const target = frame.documentId ? {tabId:id,documentIds:[frame.documentId]} : {tabId:id,frameIds:[frame.frameId]};
     await api.scripting.executeScript({target, files:["youtube-page.js","scan.js"]});
-    await scan(address);
+    return scan(address);
   });
   // The broadcast also reaches already-injected frames absent from getAllFrames().
   const results = await Promise.allSettled([scan(), ...visits]);
-  if (!results.some(r => r.status === "fulfilled")) throw new Error("Open a video on a web page and scan again.");
+  if (!results.some(r => r.status === "fulfilled")) {
+    await inOrder(catalogKey(id), async () => {
+      const state = await readCatalog(id);
+      state.scanUnavailable = true;
+      await storeCatalog(id, state);
+    });
+    throw new Error("ReelCatch couldn’t scan this page. Check site access and try again.");
+  }
+  if (reportSources) return new Set(results.flatMap(r => r.status === "fulfilled" ? r.value : []));
 }
 
 async function readYoutube(sender) {
@@ -333,7 +379,32 @@ async function release(id) {
   await api.runtime.sendMessage({target: "engine", action: "release", id}).catch(() => {});
 }
 const privateContext = api.extension?.inIncognitoContext === true;
-const jobs = createJobs(engine, release, privateContext, () => backgroundPage ? Boolean(pageEngine) : hasOffscreenDocument(api));
+async function refreshRecipe(recipe, choice) {
+  async function scanSource() {
+    const tab = await pageContext(recipe.sourceTabId);
+    if (!recipe.pageUrl || mediaUrl(tab.url) !== recipe.pageUrl || !!tab.incognito !== !!recipe.private) {
+      throw new Error("Reopen the original video page to get a fresh link.");
+    }
+    const observed = await rescan(tab.id, true);
+    if (youtubeVideoId(tab.url)) {
+      const state = await readCatalog(tab.id);
+      await readYoutube({tab, frameId:0, documentId:state.documentId});
+    }
+    const currentTab = await pageContext(tab.id);
+    if (mediaUrl(currentTab.url) !== recipe.pageUrl) throw new Error("The original tab changed during recovery.");
+    return {catalog:catalogFor(await readCatalog(tab.id)), observed};
+  }
+  const first = await scanSource();
+  try {
+    const next = renewedRecipe(recipe, first.catalog, choice, first.observed);
+    if (next.item.url !== recipe.item.url || next.item.inlineDash !== recipe.item.inlineDash) return next;
+  } catch { /* The player may still be replacing an expired address. */ }
+  // Background tabs can publish their replacement on a throttled player timer.
+  await new Promise(resolve => setTimeout(resolve, 2000));
+  const last = await scanSource();
+  return renewedRecipe(recipe, last.catalog, choice, last.observed);
+}
+const jobs = createJobs(engine, release, privateContext, () => backgroundPage ? Boolean(pageEngine) : hasOffscreenDocument(api), refreshRecipe);
 api.downloads.onChanged.addListener(delta => jobs.nativeChanged(delta).catch(console.error));
 
 async function pageContext(tabId) {
@@ -377,7 +448,7 @@ async function makeRecipe(card, input, settings, tab, pageText, batch) {
   }
   const renditionKey = resolved ? await outputKey([outputGroup, resolved]) : "";
   const legacyKey = batch?.skipSaved && !options.audioTags && options.format !== "mp3" ? await outputKey(identity, true) : "";
-  return {item, options, filename, site, process, sourceKey, savedKey, outputGroup, renditionKey, legacyKey, sourceTabId: tab.id, pageUrl: mediaUrl(tab.url),
+  return {item, options, filename, site, process:true, copyOriginal:!process, cardId:card.id, routeId:route, sourceKey, savedKey, outputGroup, renditionKey, legacyKey, sourceTabId: tab.id, pageUrl: mediaUrl(tab.url),
     private: !!tab.incognito, sessionOnly: !prefs.history || !!tab.incognito};
 }
 
@@ -447,6 +518,7 @@ async function fromPanel(message) {
   }
   if (type === "PREVIEW_ART") return pageArtwork(tabId, itemId);
   if (type === "JOBS") return jobs.list();
+  if (type === "FILE_CHECK") return jobs.fileCheck(message.id, message.verification);
   if (["CANCEL","SHOW","FINISH","PAUSE","RESUME","RETRY","SOURCE_PAGE","DELETE_FILE"].includes(type)) {
     return jobs.control(type, message.id);
   }
@@ -533,6 +605,22 @@ async function fromPanel(message) {
   throw new Error("Unknown panel action.");
 }
 
+async function saveCapture(message, sender) {
+  const {captureId, width, height, duration, hasAudio, ext} = message;
+  const existing = (await jobs.list()).find(job => job.captureId === captureId && captureId);
+  if (existing) {
+    if (existing.status === "failed" && existing.canRetry) await jobs.control("RETRY",existing.id);
+    return existing.id;
+  }
+  if (!["webm","mp4"].includes(ext) || !(await (await captureFile(captureId)).getFile()).size) throw new Error("The recorded file is unavailable.");
+  const prefs = await readSettings();
+  const filename = [prefs.folder, safeFilename(message.name || "Recording",ext)].filter(Boolean).join("/");
+  const item = {kind:"capture", mediaType:"video", captureId, ext, width, height, duration, hasAudio:hasAudio === true};
+  const [id] = await jobs.add([{item, options:{intent:"capture", format:ext, saveAs:prefs.saveAs}, filename,
+    sourceKey:"capture/" + captureId, process:true, sessionOnly:!prefs.history || !!sender.tab?.incognito, private:!!sender.tab?.incognito}]);
+  return id;
+}
+
 api.runtime.onMessage.addListener((message, sender, respond) => {
   if (!message || message.target === "engine" || sender.id !== api.runtime.id) return false;
   let work;
@@ -542,11 +630,13 @@ api.runtime.onMessage.addListener((message, sender, respond) => {
     work = readYoutube(sender);
   } else if (message.type === "DISCOVER" && sender.tab && Array.isArray(message.items) && (mediaUrl(sender.url) ||
       (sender.frameId > 0 && embeddedDocument.test(sender.url) && mediaUrl(sender.tab.url)))) {
-    const items = message.items.filter(item => item && typeof item === "object").map(({url, mime, title, width, height, duration, captions, poster, alternatives, playingType}) =>
-      ({url, mime, title, width, height, duration, captions, poster, alternatives, playingType}));
-    work = discover(sender, items, message.pageCaptions);
+    const items = message.items.filter(item => item && typeof item === "object").map(({url, mime, title, width, height, duration, hasAudio, captions, poster, alternatives, playingType}) =>
+      ({url, mime, title, width, height, duration, hasAudio, captions, poster, alternatives, playingType}));
+    work = discover(sender, items, message.pageCaptions, message.facts);
   } else if (sender.url === workerUrl && ["STREAM_PROGRESS","STREAM_READY","STREAM_ERROR"].includes(message.type)) {
     work = jobs.fromEngine(message);
+  } else if (sender.url === recorderUrl && message.type === "SAVE_CAPTURE") {
+    work = saveCapture(message, sender);
   } else if (sender.url === panelUrl || sender.url === panelUrl + "?view=side") {
     work = fromPanel(message);
   } else {
@@ -600,5 +690,8 @@ api.commands.onCommand.addListener(async (command, tab) => {
   } catch (error) { console.error(error); }
 });
 // The listener wakes the worker on a clean browser launch even with no restored media tab.
-api.runtime.onStartup?.addListener(() => {});
+api.runtime.onStartup?.addListener(async () => {
+  const keep = new Set((await jobs.list()).filter(j => j.captureId && (j.restart || j.canRetry || ["queued","preparing","saving","paused"].includes(j.status))).map(j => j.captureId));
+  await pruneCaptures(keep);
+});
 jobs.recover().catch(console.error);

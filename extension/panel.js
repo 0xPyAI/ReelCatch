@@ -5,6 +5,7 @@ import {setupPlaylist} from "./panel-playlist.js";
 import { setupDialogs } from "./panel-options.js";
 import { createPreviews } from "./previews.js";
 import { mediaCatalog } from "./catalog.js";
+import {explainEmpty} from "./diagnostics.js";
 import { createQualityPicker, renderQualitySelect } from "./quality.js";
 
 const api = extensionApi();
@@ -14,6 +15,7 @@ document.documentElement.classList.toggle("side", isSide);
 $("side").hidden = isSide || !(api.sidePanel?.open || api.sidebarAction?.open);
 let settings = normalizeSettings(), selecting = false, canOpenFiles = false, deleteTarget;
 const selected = new Set();
+let pageState = {};
 const mediaRows = new Map();
 const previews = createPreviews(id => send("PREVIEW_ART", {itemId:id}), notify,
   frameId => api.tabs.connect(tab.id, {name:"reelcatch-youtube-preview",frameId}),
@@ -180,7 +182,7 @@ function renderMedia() {
   $("scan").hidden = !supported;
   if (!list.length) {
     $("media-list").replaceChildren(supported
-      ? empty("No media detected yet", "Play a video on this page. Available files and streams will appear here.")
+      ? empty(...explainEmpty(pageState))
       : empty("Open a page with a video", "ReelCatch finds media on HTTP and HTTPS pages."));
     return;
   }
@@ -201,10 +203,36 @@ function renderMedia() {
 
 const statusLabels = {queued: "Queued", paused: "Paused", preparing: "Reading playlist", saving: "Saving to Downloads", complete: "Saved", failed: "Failed", canceled: "Canceled"};
 const jobRows = new Map();
+function verificationText(report) {
+  const facts = [];
+  if (report.width && report.height) facts.push(report.width + " × " + report.height);
+  if (Number.isFinite(report.audio)) facts.push(report.audio ? report.audio + (report.audio === 1 ? " audio track" : " audio tracks") : "No audio track");
+  if (report.duration > 0) facts.push(Number(report.duration.toFixed(1)) + " s");
+  const label = report.status === "checked" ? "File checked" : report.status === "warning" ? "File needs attention" : "File check incomplete";
+  return [label, ...facts, ...(report.issues || [])].join(" · ");
+}
 function createJobRow(job) {
   const article = el("article");
   const meta = heading(article, job.filename.split(".").pop().toUpperCase(), job.filename, "");
   const details = el("p", "transfer-details"), bar = el("progress"), error = el("p", "error"), actions = el("div", "actions");
+  const result = el("p", "file-check");
+  const fileInput = el("input"); fileInput.type = "file"; fileInput.hidden = true;
+  const check = button("Check saved file", "secondary", () => fileInput.click());
+  fileInput.onchange = async () => {
+    const file = fileInput.files[0], current = row.current;
+    fileInput.value = "";
+    if (!file) return;
+    try {
+      const [entry] = await api.downloads.search({id:current.downloadId});
+      const name = (entry?.filename || current.filename).split(/[\\/]/).pop();
+      if (file.name !== name) throw new Error("Choose the file named " + name + ".");
+      check.disabled = true;
+      const {verifyMedia} = await import("./verification.js");
+      const expected = current.verification?.expected || {};
+      const verification = await verifyMedia(file, expected);
+      await send("FILE_CHECK",{id:current.id,verification:{...verification,expected}});
+    } catch (e) { notify(e.message); } finally { check.disabled = false; }
+  };
   bar.setAttribute("aria-label", "Download progress");
   const cancel = button("Cancel", "secondary", () => send("CANCEL", {id: job.id}));
   const reveal = button("Show in folder", "secondary", () => send("SHOW", {id: job.id}));
@@ -229,10 +257,10 @@ function createJobRow(job) {
     notify("Download details copied.");
   });
   const remove = button("Delete file","text-button",() => { deleteTarget = job.id; $("delete-name").textContent = job.filename; $("delete-dialog").showModal(); });
-  extras.append(open,source,again,copy,remove); more.append(el("summary","","More actions"),extras);
-  const row = {article, meta, details, bar, error, actions, cancel, reveal, finish, pause, resume, retry, open, source, again, remove, current:job};
+  extras.append(open,source,again,check,fileInput,copy,remove); more.append(el("summary","","More actions"),extras);
+  const row = {article, meta, details, bar, error, result, check, actions, cancel, reveal, finish, pause, resume, retry, open, source, again, remove, current:job};
   actions.append(finish, resume, pause, cancel, retry, reveal);
-  article.append(details, bar, error, actions, more);
+  article.append(details, bar, error, result, actions, more);
   jobRows.set(job.id, row);
   return row;
 }
@@ -256,12 +284,19 @@ function jobCard(job) {
     status = "Exporting " + job.filename.split(".").pop().toUpperCase();
   } else if (activity?.phase === "recording") {
     status = "Recording live"; pct = 0;
+  } else if (activity?.phase === "refreshing") {
+    status = "Looking for a fresh link"; pct = 0;
+  } else if (activity?.phase === "verifying") {
+    status = "Checking the finished file"; pct = 0;
+  } else if (activity?.phase === "copying") {
+    status = "Downloading the original file";
   }
+  if (job.linkRefreshed && job.status === "complete") status += " · Link refreshed";
   if (running && pct > 0) status += " · " + pct + "%";
   row.meta.textContent = status;
   const recording = activity?.phase === "recording";
-  row.details.hidden = !fetching && !recording;
-  if (fetching || recording) {
+  row.details.hidden = !fetching && !recording && activity?.phase !== "copying";
+  if (!row.details.hidden) {
     const details = [];
     if (recording && Number.isFinite(activity.elapsedSeconds)) details.push(duration(activity.elapsedSeconds) + " recorded");
     if (!recording && activity.total > 0) details.push(activity.completed.toLocaleString() + " of " + activity.total.toLocaleString() + " segments");
@@ -288,11 +323,18 @@ function jobCard(job) {
   }
   row.error.hidden = !((job.error && job.status === "failed") || job.warning);
   row.error.textContent = row.error.hidden ? "" : job.warning || job.error;
+  const report = job.status === "complete" && job.verification;
+  row.result.hidden = !report;
+  if (report) {
+    row.result.dataset.status = report.status;
+    row.result.textContent = verificationText(report);
+  }
+  row.check.hidden = job.status !== "complete" || !!job.fileRemoved || job.intent === "subtitle";
   row.cancel.hidden = !(running || job.status === "queued" || job.status === "paused");
   row.reveal.hidden = row.open.hidden = row.remove.hidden = job.status !== "complete" || !!job.fileRemoved;
   row.source.hidden = !job.hasSource; row.again.hidden = job.status !== "complete" || !job.canRetry;
   row.finish.hidden = !recording;
-  row.pause.hidden = !(job.status === "saving" && job.downloadId != null || fetching && job.intent !== "record");
+  row.pause.hidden = !(job.status === "saving" && job.downloadId != null || (fetching || activity?.phase === "copying") && job.intent !== "record");
   row.resume.hidden = job.status !== "paused";
   row.retry.hidden = !job.canRetry || !["failed","canceled"].includes(job.status);
   row.actions.hidden = [...row.actions.children].every(b => b.hidden);
@@ -336,7 +378,7 @@ async function refreshMedia() {
   const version = ++listRevision;
   const key = "media:" + tab?.id;
   const state = tab?.id != null ? (await api.storage.session.get(key))[key] : null;
-  if (version === listRevision) { list = mediaCatalog(state?.items || [], tab?.url, state?.documentId).items; renderMedia(); }
+  if (version === listRevision) { pageState = state || {}; list = mediaCatalog(pageState.items || [], tab?.url, pageState.documentId).items; renderMedia(); }
 }
 
 function show(section) {
@@ -360,12 +402,21 @@ async function updateTab() {
   tab = next;
   const supported = /^https?:\/\//.test(tab?.url || "");
   $("site").textContent = supported ? new URL(tab.url).hostname : "Current tab";
-  if (changed) { dialogs.invalidate(); closePlaylist(); selecting = false; selected.clear(); list = []; renderMedia(); }
+  if (changed) { dialogs.invalidate(); closePlaylist(); selecting = false; selected.clear(); pageState = {}; list = []; renderMedia(); }
   await refreshMedia();
   if (changed && supported) send("RESCAN_TAB").catch(() => {});
 }
 
 $("settings").onclick = () => api.runtime.openOptionsPage().catch(err => notify(err.message));
+$("record-display").onclick = async () => {
+  try {
+    const url = api.runtime.getURL("recorder.html");
+    const tabs = await api.tabs.query({windowId});
+    const existing = tabs.find(t => t.url === url);
+    if (existing) await api.tabs.update(existing.id, {active:true});
+    else await api.tabs.create({url,windowId});
+  } catch (error) { notify(error.message); }
+};
 $("delete-form").onsubmit = async e => {
   e.preventDefault();
   try { await send("DELETE_FILE",{id:deleteTarget}); $("delete-dialog").close(); notify("Downloaded file deleted."); }
@@ -400,6 +451,7 @@ $("side").onclick = () => {
 api.storage.onChanged.addListener((changes, area) => {
   const catalog = area === "session" && changes["media:" + tab?.id];
   if (catalog) {
+    pageState = catalog.newValue || {};
     listRevision++;
     list = mediaCatalog(catalog.newValue?.items || [], tab?.url, catalog.newValue?.documentId).items;
     if (!mediaFrame) mediaFrame = requestAnimationFrame(() => { mediaFrame = null; renderMedia(); });

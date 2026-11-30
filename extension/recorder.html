@@ -1,0 +1,31 @@
+<!doctype html>
+<html lang="en" class="side">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>Record a tab or window · ReelCatch</title>
+  <link rel="icon" href="icons/reelcatch-32.png">
+  <link rel="stylesheet" href="panel.css">
+  <script type="module" src="recorder.js"></script>
+</head>
+<body class="recorder">
+  <main>
+    <header><img src="icons/reelcatch-48.png" alt="" width="40" height="40"><div><h1>Record a tab or window</h1><span class="help">ReelCatch</span></div></header>
+    <section aria-label="Recording controls">
+      <video id="monitor" autoplay muted playsinline hidden aria-label="Preview of shared source"></video>
+      <p id="status" role="status">Choose what to share. You can check the picture and sound before recording.</p>
+      <label id="audio-choice" class="check"><input id="want-audio" type="checkbox" checked> Request shared audio</label>
+      <p id="audio" class="help" hidden></p>
+      <label>Filename<input id="name" type="text" maxlength="180" autocomplete="off" placeholder="Recording"></label>
+      <div class="actions">
+        <button id="choose" type="button" class="primary">Choose tab or window</button>
+        <button id="start" type="button" class="primary" hidden>Start recording</button>
+        <button id="finish" type="button" class="primary" hidden>Stop &amp; save</button>
+        <button id="retry" type="button" class="primary" hidden>Save recording</button>
+        <button id="discard" type="button" class="secondary" hidden>Discard</button>
+      </div>
+      <p id="clock" class="transfer-details" hidden></p>
+    </section>
+  </main>
+</body>
+</html>

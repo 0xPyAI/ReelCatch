@@ -39,7 +39,7 @@ test("both installable archives include their manifest entry points and shared m
     }
   }
   for (const name of [mv2.browser_action.default_popup, mv2.sidebar_action.default_panel.split("?")[0],
-    mv2.options_ui.page, "media-engine.js", ...Object.values(mv2.icons), ...mv2.content_scripts.flatMap(entry => entry.js)]) {
+    mv2.options_ui.page, "media-engine.js", "recorder.html", "recorder.js", "verification.js", ...Object.values(mv2.icons), ...mv2.content_scripts.flatMap(entry => entry.js)]) {
     assert.ok(firefox[name]?.length, name);
   }
 });

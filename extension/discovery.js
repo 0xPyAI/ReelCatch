@@ -86,6 +86,14 @@ export function classifyMedia(value, mime = '') {
   return url ? identify(url, mime) : null;
 }
 
+export function isMediaFragment(value, mime = "") {
+  if (/^(?:image\/|text\/(?:html|css|javascript)|application\/(?:javascript|ecmascript))/i.test(mime)) return false;
+  const url = parseUrl(value);
+  if (!url) return false;
+  const name = decoded(url.pathname.split('/').pop());
+  return !/\.key$/i.test(name) && !!(isFragment(url, name) || xMediaSource(url)?.fragment || youtubeMediaSource(url)?.fragment);
+}
+
 export function safeFilename(title, ext) {
   const requested = typeof ext === 'string' ? ext.toLowerCase() : '';
   const suffix = format(requested) || ['vtt', 'srt'].includes(requested) ? requested : 'mp4';

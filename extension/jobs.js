@@ -2,15 +2,17 @@ import {extensionApi, hasOffscreenDocument} from "./platform.js";
 import {outputKey} from "./output-key.js";
 import {discardParts, pruneParts} from "./checkpoint.js";
 import { readSettings } from "./preferences.js";
+import {removeCapture} from "./capture-store.js";
 
 const busy = job => ["preparing", "saving"].includes(job.status);
 const pending = job => busy(job) || ["queued", "paused"].includes(job.status);
 const processed = job => job.process ?? job.kind !== "file";
+const keepInput = job => pending(job) || !!job.captureId && job.status === "failed";
 const key = id => "recipe:" + id;
 const resumeKey = id => "resume:" + id;
 const unchanged = Symbol("unchanged");
 
-export function createJobs(engine, release, privateContext = false, hasProcessor = () => hasOffscreenDocument(extensionApi())) {
+export function createJobs(engine, release, privateContext = false, hasProcessor = () => hasOffscreenDocument(extensionApi()), refreshRecipe) {
   const api = extensionApi();
   let tail = Promise.resolve();
   const sessionJobsKey = privateContext ? "privateJobs" : "ephemeralJobs";
@@ -26,33 +28,47 @@ export function createJobs(engine, release, privateContext = false, hasProcessor
   function edit(fn) {
     const operation = tail.then(async () => {
       const jobs = await read(), oldIds = jobs.map(j => j.id);
+      const temporary = jobs.filter(j => keepInput(j) && (j.partCache || j.captureId)).map(j => ({id:j.id, parts:j.partCache, capture:j.captureId}));
       const recovery = new Set(jobs.filter(j => j.restart).map(j => j.id)), durable = {};
       const value = await fn(jobs, durable);
       if (value === unchanged) return;
       const {historyLimit} = await readSettings();
       const recent = historyLimit ? new Set(jobs.filter(j => !pending(j)).slice(0, historyLimit)) : null;
       const retained = recent ? jobs.filter(j => pending(j) || recent.has(j)) : jobs;
+      const byId = new Map(retained.map(j => [j.id, j]));
+      const obsoleteParts = new Set();
       const local = retained.filter(j => !j.sessionOnly), ephemeral = retained.filter(j => j.sessionOnly);
       if (ephemeral.length || (await api.storage.session.get(sessionJobsKey))[sessionJobsKey]?.length) {
         await api.storage.session.set({[sessionJobsKey]: ephemeral});
       }
       if (!privateContext) {
         for (const j of retained) {
-          if (!pending(j) || j.sessionOnly) delete j.restart;
+          if (!keepInput(j) || j.sessionOnly) delete j.restart;
           if (j.restart) recovery.delete(j.id);
         }
         await api.storage.local.set({...durable, jobs:local});
         if (recovery.size) {
           await api.storage.local.remove([...recovery].map(resumeKey));
-          const hasEngine = await hasProcessor();
-          await Promise.all([...recovery].map(async id => {
-            if (hasEngine) await engine({action:"stop-checkpoint", id}).catch(() => {});
-            await discardParts(id).catch(() => {});
-          }));
+          for (const id of recovery) {
+            const j = byId.get(id);
+            if (!j || !pending(j) || !j.partCache) obsoleteParts.add(id);
+          }
         }
       }
-      const keep = new Set(retained.map(j => j.id));
-      const removed = oldIds.filter(id => !keep.has(id)).map(key);
+      for (const entry of temporary) {
+        const current = byId.get(entry.id);
+        if (current && keepInput(current)) continue;
+        if (entry.parts) obsoleteParts.add(entry.id);
+        if (entry.capture) await removeCapture(entry.capture).catch(() => {});
+      }
+      if (obsoleteParts.size) {
+        const active = await hasProcessor();
+        await Promise.all([...obsoleteParts].map(async id => {
+          if (active) await engine({action:"stop-checkpoint", id}).catch(() => {});
+          await discardParts(id).catch(() => {});
+        }));
+      }
+      const removed = oldIds.filter(id => !byId.has(id)).map(key);
       if (removed.length) await api.storage.session.remove(removed);
       return value;
     });
@@ -69,7 +85,7 @@ export function createJobs(engine, release, privateContext = false, hasProcessor
       let order = jobs.reduce((max, j) => Math.max(max, j.order || j.createdAt || 0), Date.now());
       const activeSources = new Map(jobs.filter(pending).map(job => [job.sourceKey, job.id]));
       const saved = new Map();
-      if (batch?.skipSaved) for (const job of jobs.filter(j => j.status === "complete" && !j.fileRemoved)) {
+      if (batch?.skipSaved) for (const job of jobs.filter(j => j.status === "complete" && !j.fileRemoved && j.verification?.status !== "warning")) {
         for (const key of new Set([job.savedKey || job.sourceKey, job.renditionKey].filter(Boolean))) {
           if (!saved.has(key)) saved.set(key, []);
           saved.get(key).push(job);
@@ -77,6 +93,8 @@ export function createJobs(engine, release, privateContext = false, hasProcessor
       }
       const queued = new Set(jobs.filter(pending).flatMap(j => [j.savedKey || j.sourceKey, j.renditionKey]).filter(Boolean));
       for (const recipe of recipes) {
+        const capture = recipe.item.captureId && jobs.find(j => j.captureId === recipe.item.captureId);
+        if (capture) { result.push(capture.id); continue; }
         const output = recipe.savedKey || recipe.sourceKey;
         const candidates = new Set([recipe.renditionKey,output,recipe.legacyKey].flatMap(key => saved.get(key) || []));
         let exists = false;
@@ -92,12 +110,14 @@ export function createJobs(engine, release, privateContext = false, hasProcessor
         if (duplicate) { result.push(duplicate); continue; }
         const id = crypto.randomUUID();
         const {filename, process, sourceKey, site, sessionOnly, options, item} = recipe;
-        const restart = !privateContext && !sessionOnly && !recipe.private && prefs.history && prefs.restartStreams &&
-          options.intent === "download" && ["hls","dash"].includes(item.kind);
+        const restart = !privateContext && !sessionOnly && !recipe.private && prefs.history && (item.kind === "capture" ||
+          prefs.restartStreams && options.intent === "download" && ["hls","dash"].includes(item.kind));
         if (restart) durable[resumeKey(id)] = recipe;
         queued.add(output);
         if (recipe.renditionKey) queued.add(recipe.renditionKey);
         jobs.push({id, sourceKey, savedKey:output, outputGroup:recipe.outputGroup, renditionKey:recipe.renditionKey, ...(restart ? {restart:true} : {}), filename, process, site, sessionOnly: privateContext || sessionOnly, private: privateContext, withPage: !!recipe.pageUrl, kind: item.kind, intent: options.intent,
+          ...(recipe.pageUrl && options.intent === "download" && ["hls","dash"].includes(item.kind) ? {partCache:true} : {}),
+          ...(item.captureId ? {captureId:item.captureId} : {}),
           status: "queued", createdAt: Date.now(), order: ++order, progress: 0});
         activeSources.set(sourceKey, id);
         inputs[key(id)] = recipe;
@@ -113,7 +133,15 @@ export function createJobs(engine, release, privateContext = false, hasProcessor
 
   function nativeState(job, entry) {
     if (entry?.state === "in_progress") { job.status = entry.paused ? "paused" : "saving"; return; }
-    if (entry?.state === "complete") { job.status = "complete"; job.progress = 1; }
+    if (entry?.state === "complete") {
+      job.status = "complete"; job.progress = 1;
+      const bytes = entry.fileSize > 0 ? entry.fileSize : entry.bytesReceived;
+      if (job.verification?.bytes > 0 && bytes > 0 && job.verification.bytes !== bytes) {
+        const issue = "Saved size differs from the expected file size.";
+        job.verification.status = "warning";
+        if (!job.verification.issues.includes(issue)) job.verification.issues.push(issue);
+      }
+    }
     else if (entry?.error === "USER_CANCELED" || job.status === "canceled") job.status = "canceled";
     else { job.status = "failed"; job.error = "Browser download interrupted" + (entry?.error ? " (" + entry.error + ")." : "."); }
   }
@@ -122,8 +150,9 @@ export function createJobs(engine, release, privateContext = false, hasProcessor
     const job = (await read()).find(j => j.id === id);
     if (!job || job.private || !["complete","failed"].includes(job.status) || !(await readSettings()).notifications) return;
     if (await api.permissions.contains({permissions:["notifications"]})) {
-      await api.notifications.create(id,{type:"basic",iconUrl:api.runtime.getURL("icons/reelcatch-128.png"),
-        title:job.status === "complete" ? "ReelCatch download saved" : "ReelCatch download failed",message:job.filename});
+      const title = job.status === "failed" ? "ReelCatch download failed"
+        : job.verification?.status === "warning" ? "Saved file needs attention" : "ReelCatch download saved";
+      await api.notifications.create(id,{type:"basic",iconUrl:api.runtime.getURL("icons/reelcatch-128.png"), title,message:job.filename});
     }
   }
 
@@ -137,7 +166,7 @@ export function createJobs(engine, release, privateContext = false, hasProcessor
     void pump();
   }
 
-  async function deliver(id, url, recipe, warning, resolvedChoice) {
+  async function deliver(id, url, recipe, warning, resolvedChoice, verification) {
     let downloadId;
     try {
       downloadId = await api.downloads.download({url, filename: recipe.filename, conflictAction: "uniquify", saveAs: recipe.options.saveAs});
@@ -145,13 +174,19 @@ export function createJobs(engine, release, privateContext = false, hasProcessor
         const j = jobs.find(j => j.id === id);
         if (!j || j.status === "canceled") return "cancel";
         j.downloadId = downloadId; j.progress = 0; delete j.activity; delete j.streamPaused;
+        if (verification) j.verification = verification;
         if (recipe.outputGroup && resolvedChoice) j.renditionKey = await outputKey([recipe.outputGroup, resolvedChoice]);
         if (warning) j.warning = String(warning).slice(0, 320);
         const [entry] = await api.downloads.search({id: downloadId});
+        if (!j.renewals && j.kind === "file" && j.withPage && ["SERVER_FORBIDDEN","SERVER_UNAUTHORIZED"].includes(entry?.error)) {
+          j.status = "saving";
+          return "expired";
+        }
         if (entry) nativeState(j, entry);
         else j.status = "saving";
         return j.status;
       });
+      if (disposition === "expired") return nativeChanged({id:downloadId, state:{}});
       if (disposition === "cancel") await api.downloads.cancel(downloadId).catch(() => {});
       if (!["saving", "paused"].includes(disposition)) {
         if (recipe.process) await release(id);
@@ -165,13 +200,14 @@ export function createJobs(engine, release, privateContext = false, hasProcessor
   }
 
   async function launch(job) {
+    let recipe;
     try {
       if (job.downloadId != null) {
         await api.downloads.resume(job.downloadId);
         await nativeChanged({id: job.downloadId, paused: {current: false}});
         return;
       }
-      const recipe = await recipeFor(job.id);
+      recipe = await recipeFor(job.id);
       if (!recipe) throw new Error("This source expired when the browser closed. Add it again from the video page.");
       if (job.streamPaused) {
         await engine({action: "resume", id: job.id});
@@ -182,18 +218,31 @@ export function createJobs(engine, release, privateContext = false, hasProcessor
         });
       } else if (recipe.process) {
         await engine({action: "start", id: job.id, kind: recipe.item.kind, url: recipe.item.url,
-          item: recipe.item, options: recipe.options, choice: recipe.options.choice, checkpoint:!!job.restart});
+          item: recipe.item, options: recipe.options, choice: recipe.options.choice, checkpoint:!!(job.restart || job.partCache),
+          copyOriginal:recipe.copyOriginal, renewed:recipe.renewed, lockedQuality:recipe.lockedQuality});
         // Cancellation may have happened while the offscreen document was starting.
         const current = (await read()).find(j => j.id === job.id);
         if (!current || current.status === "canceled") await engine({action: "cancel", id: job.id});
-        if (job.restart && !current?.restart) {
+        if ((job.restart || job.partCache) && (!current || !pending(current) || (!current.restart && !current.partCache))) {
           await engine({action:"stop-checkpoint", id:job.id}).catch(() => {});
           await discardParts(job.id).catch(() => {});
         }
       } else {
         await deliver(job.id, recipe.item.url, recipe);
       }
-    } catch (error) { await fail(job.id, error); }
+    } catch (error) {
+      if (recipe?.copyOriginal && !job.streamPaused && job.downloadId == null) return deliverOriginal(job.id, recipe);
+      await fail(job.id, error);
+    }
+  }
+
+  async function deliverOriginal(id, recipe) {
+    const job = (await read()).find(j => j.id === id && j.status === "preparing");
+    if (!job) return;
+    const {bytes, width, height, duration, mediaType} = recipe.item;
+    return deliver(id, recipe.item.url, recipe, undefined, undefined, {status:"unverified", bytes,
+      expected:{bytes, width, height, duration, video:mediaType === "video", audio:mediaType === "audio"},
+      issues:["Browser saved the original directly. Choose Check saved file to inspect its tracks."]});
   }
 
   async function pump() {
@@ -221,11 +270,46 @@ export function createJobs(engine, release, privateContext = false, hasProcessor
       const [entry] = await api.downloads.search({id: delta.id});
       if (job.status === "canceled" && entry?.state === "in_progress") return unchanged;
       const before = job.status;
+      if (pending(job) && !job.renewals && ["SERVER_FORBIDDEN","SERVER_UNAUTHORIZED"].includes(entry?.error) && job.withPage && job.kind === "file") {
+        delete job.downloadId;
+        return {id:job.id, expired:true, error:entry.error};
+      }
       nativeState(job, entry);
       if (!pending(job) && before !== job.status) return {id:job.id, release:processed(job)};
     });
-    if (ended) { if (ended.release) await release(ended.id); void notify(ended.id).catch(() => {}); }
+    if (ended?.expired) {
+      const recovered = await renew(ended.id);
+      if (recovered !== true) await fail(ended.id, new Error(recovered?.error || "Browser download interrupted (" + ended.error + ")."));
+    } else if (ended) { if (ended.release) await release(ended.id); void notify(ended.id).catch(() => {}); }
     void pump();
+  }
+
+  // Reserve the attempt before scanning. Canceling or closing the source tab cannot revive a job.
+  async function renew(id, choice) {
+    const recipe = await recipeFor(id);
+    if (!refreshRecipe || !recipe?.pageUrl || recipe.options.intent !== "download") return false;
+    const reserved = await edit(jobs => {
+      const j = jobs.find(j => j.id === id);
+      if (!j || !pending(j) || j.renewals) return unchanged;
+      j.renewals = 1; j.status = "preparing"; j.activity = {phase:"refreshing"};
+      delete j.downloadId;
+      return true;
+    });
+    if (!reserved) return false;
+    let fresh;
+    try { fresh = await refreshRecipe(recipe, choice); }
+    catch (error) { return {error:error.message}; }
+    await edit(async (jobs, durable) => {
+      const j = jobs.find(j => j.id === id);
+      if (j?.status !== "preparing" || j.activity?.phase !== "refreshing") return unchanged;
+      await api.storage.session.set({[key(id)]:fresh});
+      if (j.restart) durable[resumeKey(id)] = fresh;
+      j.linkRefreshed = true;
+      delete j.activity; delete j.streamPaused; delete j.error;
+      j.progress = 0; j.status = "queued";
+    });
+    void pump();
+    return true;
   }
 
   async function fromEngine(message) {
@@ -236,12 +320,20 @@ export function createJobs(engine, release, privateContext = false, hasProcessor
       if (!recipe || !message.url?.startsWith("blob:" + api.runtime.getURL(""))) {
         await release(job.id); return fail(job.id, new Error("Could not read the prepared media file."));
       }
-      return deliver(job.id, message.url, recipe, message.warning, message.resolvedChoice);
+      return deliver(job.id, message.url, recipe, message.warning, message.resolvedChoice, message.verification);
     }
-    if (message.type === "STREAM_ERROR") return fail(message.id, new Error(message.error));
+    if (message.type === "STREAM_ERROR") {
+      const recovery = message.expired && await renew(message.id, message.choice);
+      if (recovery === true) return;
+      if (message.nativeFallback) {
+        const recipe = await recipeFor(message.id);
+        if (recipe?.copyOriginal) return deliverOriginal(message.id, recipe);
+      }
+      return fail(message.id, new Error([message.error, recovery?.error].filter(Boolean).join(" ")));
+    }
     await edit(jobs => {
       const j = jobs.find(j => j.id === message.id);
-      if (j?.status !== "preparing") return unchanged;
+      if (j?.status !== "preparing" || j.activity?.phase === "refreshing") return unchanged;
       const fraction = Math.min(1, Math.max(0, Number(message.value) || 0));
       if (j.progress === fraction && !message.activity) return unchanged;
       j.progress = fraction;
@@ -276,6 +368,15 @@ export function createJobs(engine, release, privateContext = false, hasProcessor
       if (pending(job)) throw new Error("This download is already active.");
       const recipe = await recipeFor(id);
       if (!recipe) throw new Error("Reopen the source page to retry this download.");
+      if (job.kind === "capture") {
+        if (job.status !== "failed") throw new Error("This recording has already finished.");
+        await edit(jobs => {
+          const current = jobs.find(j => j.id === id);
+          if (current?.status !== "failed") return unchanged;
+          delete current.error; delete current.downloadId; current.progress = 0; current.status = "queued";
+        });
+        return pump();
+      }
       return add([recipe]);
     }
     if (action === "FINISH") {
@@ -283,7 +384,7 @@ export function createJobs(engine, release, privateContext = false, hasProcessor
       return engine({action: "finish", id});
     }
     if (action === "PAUSE") {
-      if (job.status === "preparing" && job.activity?.phase === "fetching" && job.intent !== "record") {
+      if (job.status === "preparing" && ["fetching","copying"].includes(job.activity?.phase) && job.intent !== "record") {
         await engine({action: "pause", id});
         await edit(jobs => {
           const current = jobs.find(j => j.id === id);
@@ -326,7 +427,7 @@ export function createJobs(engine, release, privateContext = false, hasProcessor
       : Object.keys(await api.storage.session.get(jobs.map(j => key(j.id))));
     const sources = new Set(stored);
     await Promise.all(jobs.map(async j => {
-      j.canRetry = !pending(j) && sources.has(key(j.id));
+      j.canRetry = (j.kind !== "capture" || j.status === "failed") && !pending(j) && sources.has(key(j.id));
       j.hasSource = j.withPage && sources.has(key(j.id));
       if (j.status !== "saving" || j.downloadId == null) return;
       const [entry] = await api.downloads.search({id: j.downloadId});
@@ -340,14 +441,19 @@ export function createJobs(engine, release, privateContext = false, hasProcessor
       if (!privateContext) {
         const prefs = await readSettings();
         if (!prefs.restartStreams || !prefs.history) for (const job of jobs) {
-          delete job.restart;
+          if (!prefs.history || !job.captureId) delete job.restart;
           if (!prefs.history) job.sessionOnly = true;
         }
-        const activeIds = new Set(jobs.filter(j => j.restart && pending(j)).map(j => j.id));
+        const activeIds = new Set(jobs.filter(j => j.restart && keepInput(j)).map(j => j.id));
+        for (const job of jobs.filter(j => j.restart && j.captureId && j.status === "failed")) {
+          if (await recipeFor(job.id)) continue;
+          const saved = (await api.storage.local.get(resumeKey(job.id)))[resumeKey(job.id)];
+          if (saved) await api.storage.session.set({[key(job.id)]:saved});
+        }
         const keys = api.storage.local.getKeys ? await api.storage.local.getKeys() : Object.keys(await api.storage.local.get(null));
         const stale = keys.filter(k => k.startsWith("resume:") && !activeIds.has(k.slice(7)));
         if (stale.length) await api.storage.local.remove(stale);
-        await pruneParts(activeIds).catch(() => {});
+        await pruneParts(new Set([...activeIds, ...jobs.filter(j => j.partCache && pending(j)).map(j => j.id)])).catch(() => {});
       }
       if (!jobs.some(pending)) return unchanged;
       const running = await hasProcessor() ? await engine({action: "active"}) : [];
@@ -381,13 +487,21 @@ export function createJobs(engine, release, privateContext = false, hasProcessor
   async function stopRecovery(forget = false) {
     return edit(async jobs => {
       for (const job of jobs) {
-        delete job.restart;
+        if (!job.captureId || forget) delete job.restart;
         if (forget) job.sessionOnly = true;
       }
     });
   }
 
-  return {add, control, fromEngine, list, nativeChanged, recover, pump, stopRecovery,
+  async function fileCheck(id, verification) {
+    return edit(jobs => {
+      const j = jobs.find(job => job.id === id && job.status === "complete" && !job.fileRemoved);
+      if (!j) throw new Error("This downloaded file is no longer available.");
+      j.verification = verification;
+    });
+  }
+
+  return {add, control, fromEngine, list, nativeChanged, recover, pump, stopRecovery, fileCheck,
     clear: () => edit(jobs => { for (let i = jobs.length - 1; i >= 0; i--) if (!pending(jobs[i])) jobs.splice(i, 1); }),
     forgetHistory: () => stopRecovery(true)
   };

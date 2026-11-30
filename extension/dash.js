@@ -442,7 +442,7 @@ export async function saveDash(url, choiceId, writable, {
     ? manifest.choices.find(track => track.id === choiceId) || manifest.audio.find(track => track.id === choiceId)
     : automaticChoice(manifest.choices, qualityHeight, preferences);
   if (!selected) throw new Error('That DASH quality is no longer available. Refresh the quality list.');
-  onChoice?.(selected.id);
+  onChoice?.(selected.id, selected);
   const selectedPlan = plan(selected, manifest);
   const root = await navigator.storage.getDirectory();
   const tempName = 'dash-input-' + crypto.randomUUID();
@@ -523,6 +523,8 @@ export async function saveDash(url, choiceId, writable, {
     progress(0.8);
     await mux(output, tracks, manifest.duration, signal, value => progress(0.8 + value * 0.2));
     progress(1);
+    return {video:selected.kind === 'video', audio:!!audio, width:selected.width, height:selected.height,
+      duration:manifest.duration, language:declaredLanguage || (audio && await audio.getLanguageCode())};
   } finally {
     for (const track of tracks) await track.packets.return().catch(() => {});
     if (output && output.state !== 'finalized') await output.cancel().catch(() => {});

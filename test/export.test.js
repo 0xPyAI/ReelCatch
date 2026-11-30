@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import { exportMedia, inspectMediaTracks, isoLanguage, languagePreferences, languageRank } from "../extension/export-media.js";
+import {expectedOutput, verifyMedia} from "../extension/verification.js";
 
 function memoryFile() {
   let bytes = Buffer.alloc(0);
@@ -60,6 +61,11 @@ test("exports preserve selected soundtracks, native containers and timed caption
     "-threads", "1", "-c:a", "aac", "-metadata:s:a:0", "language=eng", "-metadata:s:a:1", "language=spa", "source.mp4"]);
   run("ffmpeg", ["-i", "source.mp4", "-map", "0:a:1", "-c:a", "libmp3lame", "source.mp3"]);
   const source = new Blob([await readFile(join(directory, "source.mp4"))]);
+  const checked = await verifyMedia(source,{video:true,audio:true,width:64,height:48,duration:1.5,language:"es",bytes:source.size});
+  assert.equal(checked.status,"checked");
+  assert.equal(checked.audio,2);
+  assert.equal(checked.height,48);
+  assert.equal(expectedOutput({duration:12},{format:"mp4",start:2,end:4}).duration,2);
   assert.deepEqual((await inspectMediaTracks(source)).map(x => x.language), ["en", "es"]);
   const subtitle = {language: "es", label: "Spanish", vtt: "WEBVTT\n\n00:00:00.250 --> 00:00:00.750\nA caption\n"};
   async function convert(name, input, options) {
@@ -103,6 +109,13 @@ test("exports preserve selected soundtracks, native containers and timed caption
   assert.ok(mp4.data.includes(Buffer.from("A caption")));
   run("ffmpeg", ["-i", "source.mp4", "-map", "0:v", "-c", "copy", "silent.mp4"]);
   const video = new Blob([await readFile(join(directory, "silent.mp4"))]);
+  const warning = await verifyMedia(video,{video:true,audio:true,height:720,duration:30});
+  assert.equal(warning.status,"warning");
+  assert.match(warning.issues.join(" "),/soundtrack.*missing/);
+  assert.match(warning.issues.join(" "),/Resolution/);
+  assert.match(warning.issues.join(" "),/Duration/);
+  assert.equal((await verifyMedia(video,{video:true})).status,"checked");
+  assert.equal((await verifyMedia(source.slice(0,23),{bytes:source.size})).status,"warning");
   const mkv = await convert("captioned.mkv", video, {format: "mkv", subtitle});
   assert.ok(mkv.probe.streams.some(s => s.codec_type === "subtitle" && s.tags.language === "spa"));
   assert.ok(mkv.data.includes(Buffer.from("S_TEXT/WEBVTT")));

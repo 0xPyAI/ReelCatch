@@ -3,6 +3,8 @@ import { itemRequest } from "./media-request.js";
 
 import {createCheckpoint} from "./checkpoint.js";
 import {audioMetadata} from "./audio-tags.js";
+import {captureFile} from "./capture-store.js";
+import {expectedOutput, verifyMedia} from "./verification.js";
 
 const tasks = new Map();
 const folderName = "reelcatch-output";
@@ -35,6 +37,7 @@ async function dispose(id) {
   if (!task) return;
   if (task.blobUrl) URL.revokeObjectURL(task.blobUrl);
   tasks.delete(id);
+  if (!task.files.length) return;
   const dir = await storage;
   await Promise.all(task.files.map(name => dir.removeEntry(name).catch(() => {})));
 }
@@ -120,21 +123,76 @@ async function directAudioTracks(url, signal, fetchMedia) {
   return inspectMediaTracks(url, signal, fetchMedia);
 }
 
+async function copyOriginal(url, file, request, task, report) {
+  const {signal} = task.controller;
+  const response = await request(url, {signal});
+  if (!response.ok || !response.body) {
+    await response.body?.cancel();
+    throw new Error("The file request returned HTTP " + response.status + ".");
+  }
+  if (/^(?:text\/html|application\/(?:json|xhtml\+xml))/i.test(response.headers.get("content-type") || "")) {
+    await response.body.cancel();
+    throw new Error("The server returned a page instead of media.");
+  }
+  if (response.status === 206 && !/^bytes 0-(\d+)\/(\d+)$/i.test(response.headers.get("content-range") || "")) {
+    await response.body.cancel();
+    throw new Error("The server supplied a partial file.");
+  }
+  const span = /^bytes 0-(\d+)\/(\d+)$/i.exec(response.headers.get("content-range") || "");
+  if (span && Number(span[1]) + 1 !== Number(span[2])) {
+    await response.body.cancel();
+    throw new Error("The server supplied a partial file.");
+  }
+  let bytes = 0;
+  const total = !response.headers.has("content-encoding") && Number(response.headers.get("content-length"));
+  const reader = response.body.getReader();
+  let sink;
+  task.phase = "copying";
+  try {
+    sink = await file.createWritable();
+    for (;;) {
+      await task.gate.wait();
+      signal.throwIfAborted();
+      const {done,value} = await reader.read();
+      if (done) break;
+      await sink.write(value);
+      bytes += value.byteLength;
+      report.onActivity({phase:"copying", bytes});
+      if (total > 0) report.onProgress(bytes / total);
+    }
+    await sink.close();
+  } catch (error) {
+    await sink?.abort().catch(() => {});
+    throw error;
+  } finally { await reader.cancel().catch(() => {}); }
+}
+
 async function save(message, task, publish) {
   const {id, kind, url, choice, item, options} = message;
   const {signal} = task.controller;
   let writable;
+  let selected = {}, expired = false, nativeFallback = !!message.copyOriginal;
   const report = progressReporter(id, publish);
   try {
-    const dir = await storage;
-    const ext = outputDetails(item, options).ext;
+    const dir = kind === "capture" ? null : await storage;
+    const ext = kind === "capture" ? item.ext : outputDetails(item, options).ext;
     const outputName = id + "." + ext;
-    task.files.push(outputName);
-    const file = await dir.getFileHandle(outputName, {create: true});
-    const fetchMedia = itemRequest(item, options.sessionOrigin);
-    const caption = await pickCaption(item, options, signal, fetchMedia);
+    if (dir) task.files.push(outputName);
+    const file = dir ? await dir.getFileHandle(outputName, {create:true}) : await captureFile(item.captureId);
+    const request = itemRequest(item, options.sessionOrigin);
+    const fetchMedia = async (input, init) => {
+      const response = await request(input, message.renewed ? {...init, cache:"no-store"} : init);
+      if ([401,403,404,410].includes(response.status)) expired = true;
+      return response;
+    };
+    const caption = kind === "capture" || message.copyOriginal ? null : await pickCaption(item, options, signal, fetchMedia);
     signal.throwIfAborted();
-    if (options.intent === "subtitle") {
+    if (message.copyOriginal) {
+      await copyOriginal(url, file, fetchMedia, task, report);
+      nativeFallback = false;
+    } else if (kind === "capture") {
+      selected = {video:true, audio:item.hasAudio, width:item.width, height:item.height, duration:item.duration};
+    } else if (options.intent === "subtitle") {
       if (!caption) throw new Error("No subtitle track was found.");
       const {toSrt} = await import("./captions.js");
       writable = await file.createWritable();
@@ -151,7 +209,13 @@ async function save(message, task, publish) {
           intermediate = await dir.getFileHandle(name, {create: true});
         }
         writable = await (intermediate || file).createWritable();
-        await saveStream(url, choice, writable, {signal, fetchMedia, checkpoint:task.checkpoint, onChoice:id => { task.resolvedChoice = id; }, finishSignal: task.finish.signal,
+        selected = await saveStream(url, choice, writable, {signal, fetchMedia, checkpoint:task.checkpoint, onChoice:(id, variant) => {
+          const locked = message.lockedQuality;
+          if (locked && ((locked.height && locked.height !== variant.height) || (locked.width && locked.width !== variant.width))) {
+            throw new Error("The refreshed playlist changed the selected resolution.");
+          }
+          task.choice = {id, width:variant.width, height:variant.height};
+        }, finishSignal: task.finish.signal,
           recordLive: options.intent === "record", maxDuration: options.maxDuration,
           qualityHeight: options.qualityHeight, audioLanguage: options.audioLanguage,
           waitIfPaused: task.gate.wait,
@@ -170,10 +234,11 @@ async function save(message, task, publish) {
         writable = await file.createWritable();
         const metadata = options.audioTags ? await audioMetadata(item, options.name, fetchMedia, signal) : {};
         if (metadata.warning) task.warning = [task.warning, metadata.warning].filter(Boolean).join(" ");
-        await exportMedia(source, writable, {format: ext, fetchMedia, audioLanguage: options.audioLanguage, subtitle: caption,
+        const exported = await exportMedia(source, writable, {format: ext, fetchMedia, audioLanguage: options.audioLanguage, subtitle: caption,
           tags:metadata.tags, mp3Kbps:options.mp3Kbps,
           start: options.start || undefined, end: options.end || undefined, signal,
           onProgress: v => report.onProgress(intermediate ? 0.65 + v * 0.35 : v)});
+        selected = {...exported, ...selected};
         await closeTarget(writable);
         if (intermediate) await dir.removeEntry(id + ".source.mp4").catch(() => {});
       }
@@ -181,14 +246,25 @@ async function save(message, task, publish) {
     signal.throwIfAborted();
     const result = await file.getFile();
     if (!result.size) throw new Error("The stream contained no downloadable video or audio.");
-    task.blobUrl = URL.createObjectURL(result);
-    await publish({type:"STREAM_READY", id, url:task.blobUrl, warning:task.warning, resolvedChoice:task.resolvedChoice});
+    let verification;
+    if (options.intent !== "subtitle") {
+      task.phase = "verifying";
+      report.onActivity({phase:"verifying"});
+      const expected = expectedOutput(item, options, selected, message.copyOriginal);
+      verification = {...await verifyMedia(result, expected, signal), expected};
+    }
+    signal.throwIfAborted();
+    const output = kind === "capture" ? result.slice(0, result.size, "video/" + ext) : result;
+    task.blobUrl = URL.createObjectURL(output);
+    report.stop();
+    await publish({type:"STREAM_READY", id, url:task.blobUrl, warning:task.warning, resolvedChoice:task.choice?.id, verification});
   } catch (error) {
+    report.stop();
     if (writable) await writable.abort().catch(() => {});
     await dispose(id).catch(() => {});
     if (!signal.aborted) {
       const description = error.name === "QuotaExceededError" ? "There is insufficient free disk space for this video." : error.message;
-      await publish({type: "STREAM_ERROR", id, error: description || "Could not read this stream."}).catch(() => {});
+      await publish({type:"STREAM_ERROR", id, expired, nativeFallback, choice:task.choice, error:description || "Could not read this stream."}).catch(() => {});
     }
   } finally {
     report.stop();
@@ -227,7 +303,7 @@ export async function handleMedia(message, publish) {
     const task = tasks.get(message.id);
     if (!task) throw new Error("The transfer is no longer active.");
     if (message.action === "pause") {
-      if (task.phase !== "fetching") throw new Error("The transfer is already finishing.");
+      if (!["fetching","copying"].includes(task.phase)) throw new Error("The transfer is already finishing.");
       task.gate.pause();
     } else task.gate.resume();
     return;

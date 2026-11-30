@@ -206,7 +206,8 @@ export async function exportMedia(source, writable, {
   try {
     const selected = await preferredAudioTrack(input, preferences);
     if (audioOnly && !selected) throw new Error("The source contains no audio track.");
-    if (!audioOnly && !(await input.getPrimaryVideoTrack())) throw new Error("The source contains no video track.");
+    const video = !audioOnly && await input.getPrimaryVideoTrack();
+    if (!audioOnly && !video) throw new Error("The source contains no video track.");
     const targetAudio = format === "mp3" ? "mp3" : format === "m4a" ? "aac" : null;
     if (targetAudio && (bitrate || await selected.getCodec() !== targetAudio || start || end != null)) {
       await registerAudioFallback(targetAudio);
@@ -252,6 +253,8 @@ export async function exportMedia(source, writable, {
     signal?.throwIfAborted();
     await output.finalize();
     onProgress(1);
+    return {video:!!video, audio:!!selected, width:video && await video.getDisplayWidth(), height:video && await video.getDisplayHeight(),
+      language:selected && await selected.getLanguageCode().catch(() => ""), duration:await input.getDurationFromMetadata().catch(() => null)};
   } catch (error) {
     signal?.throwIfAborted();
     throw error;
