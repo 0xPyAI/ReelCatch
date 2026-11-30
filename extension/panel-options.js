@@ -4,7 +4,7 @@ import { renderQualitySelect } from "./quality.js";
 const $ = id => document.getElementById(id);
 const reset = (id, entries) => $(id).replaceChildren(...entries.map(([value,label]) => new Option(label,value)));
 
-export function setupDialogs(send, showJobs, openPlayer, notify) {
+export function setupDialogs(send, showJobs, openPlayer, notify, refreshSource) {
   let current, revision = 0;
   const dialog = $("download-options");
   reset("format", formats.map(f => [f, formatLabels[f]]));
@@ -26,6 +26,8 @@ export function setupDialogs(send, showJobs, openPlayer, notify) {
     const intent = $("intent").value, only = intent === "subtitle", recording = intent === "record";
     const audioOnly = ["m4a","mp3"].includes($("format").value);
     $("label-format").hidden = only;
+    $("label-mp3").hidden = only || $("format").value !== "mp3";
+    $("label-tags").hidden = only || !audioOnly;
     $("label-quality").hidden = only || (current.item.kind === "file" && !(current.item.renditions?.length > 1));
     $("label-audio").hidden = only || $("audio-track").options.length < 2 && !current.prefs.audioLanguage;
     $("label-captions").hidden = !only && (recording || audioOnly);
@@ -35,9 +37,10 @@ export function setupDialogs(send, showJobs, openPlayer, notify) {
     $("confirm-download").textContent = only ? "Save subtitles" : recording ? "Start recording" : "Download";
     $("confirm-download").disabled = only && ["none","preferred",""].includes($("captions").value);
   }
-  const open = async (item, prefs, pageTitle, picker) => {
+  const open = async (item, prefs, pageTitle, picker, pageUrl) => {
     const seq = ++revision;
-    current = {item,prefs,picker};
+    current = {item,prefs,picker,pageUrl};
+    $("check-link").disabled = $("recover-link").disabled = false;
     $("download-form").reset();
     $("option-source").textContent = defaultTitle(item, pageTitle);
     $("filename").placeholder = defaultTitle(item, pageTitle);
@@ -48,6 +51,7 @@ export function setupDialogs(send, showJobs, openPlayer, notify) {
     reset("captions", [["none","Off"],["preferred","Use subtitle preferences"]]);
     $("captions").value = prefs.includeSubtitles ? "preferred" : "none";
     $("clip-fields").open = false;
+    message("link-status", ""); $("recover-link").hidden = true;
     message("option-status","Looking for tracks…");
     labels(); dialog.showModal();
     picker.retry();
@@ -57,6 +61,8 @@ export function setupDialogs(send, showJobs, openPlayer, notify) {
         const keepAudioFormat = state.audioSelected && !state.value.startsWith("export/") && ["m4a","mp3"].includes($("format").value);
         if (!keepAudioFormat) $("format").value = state.format;
       }
+      const rate = state.entries.find(e => e.id === state.value)?.mp3Kbps;
+      if (rate && current.selectedQuality !== state.value) $("mp3-rate").value = rate;
       current.selectedQuality = state.value;
       current.audioSelected = state.audioSelected;
       renderQualitySelect($("quality"), state);
@@ -91,6 +97,30 @@ export function setupDialogs(send, showJobs, openPlayer, notify) {
     }
     labels();
   };
+  async function check(rescan) {
+    const entry = current, seq = revision;
+    if (!entry) return;
+    $("check-link").disabled = $("recover-link").disabled = true;
+    message("link-status", rescan ? "Scanning the page for a fresh link…" : "Checking the selected media…");
+    try {
+      if (rescan) {
+        const fresh = await refreshSource(entry.item.id);
+        if (seq !== revision) return;
+        entry.item = fresh;
+        entry.picker.update(fresh, entry.prefs, entry.pageUrl);
+        await entry.picker.reinspect();
+      }
+      if (seq !== revision) return;
+      const quality = entry.picker.downloadOptions($("format").value, $("audio-track").value);
+      const result = await send("CHECK_LINK", {itemId:entry.item.id, options:{audioLanguage:$("audio-track").value || entry.prefs.audioLanguage,...quality}});
+      if (seq !== revision) return;
+      message("link-status", result.message); $("recover-link").hidden = result.ok;
+    } catch (error) {
+      if (seq === revision) { message("link-status", error.message); $("recover-link").hidden = false; }
+    } finally { if (seq === revision) $("check-link").disabled = $("recover-link").disabled = false; }
+  }
+  $("check-link").onclick = () => check(false);
+  $("recover-link").onclick = () => check(true);
   $("captions").onchange = labels;
   $("open-preview").onclick = () => {
     if (!current) return;
@@ -115,7 +145,7 @@ export function setupDialogs(send, showJobs, openPlayer, notify) {
     $("confirm-download").disabled = true;
     try {
       const quality = intent === "subtitle" ? {} : current.picker.downloadOptions(opts.format, opts.audioLanguage);
-      await send("SAVE",{itemId:current.item.id,options:{...opts,...quality}});
+      await send("SAVE",{itemId:current.item.id,options:{...opts,...quality, mp3Kbps:Number($("mp3-rate").value), audioTags:$("audio-tags").checked}});
       dialog.close(); showJobs();
     }
     catch (error) { message("option-status",error.message); }

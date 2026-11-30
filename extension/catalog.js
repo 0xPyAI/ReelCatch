@@ -28,6 +28,16 @@ export function xMediaSource(value) {
   return source;
 }
 
+// Preserve identity only when a publisher's signing parameters rotate on the same resource.
+export function signedResource(url) {
+  const parsed = new URL(url);
+  const auth = [...parsed.searchParams.keys()].filter(k => /^(?:X-Amz-.+|X-Goog-.+|Signature|Key-Pair-Id|Expires|Policy)$/i.test(k));
+  if (!auth.some(k => /^(?:(?:X-Amz-|X-Goog-)?Signature)$/i.test(k))) return null;
+  for (const name of auth) parsed.searchParams.delete(name);
+  parsed.searchParams.sort();
+  return parsed.href;
+}
+
 function sourceOrder(a, b) {
   return Number(!!b.master) - Number(!!a.master) || Number(!!a.audio) - Number(!!b.audio)
     || (b.height || 0) - (a.height || 0) || (b.bitrate || 0) - (a.bitrate || 0)
@@ -44,6 +54,12 @@ function sourceFormat(source) {
 export function mediaCatalog(rawItems, pageUrl, documentId) {
   const groups = new Map();
   const watchId = youtubeVideoId(pageUrl), assets = new Map(), watchManifests = new Set();
+  const parents = new Map();
+  const relation = (item, url) => JSON.stringify([item.frame === "frame-0" ? documentId || item.frame : item.frame || "", url]);
+  for (const master of rawItems) for (const url of master.manifestChildren || []) {
+    const key = relation(master, url);
+    parents.set(key, parents.has(key) && parents.get(key) !== master ? null : master);
+  }
   const sources = rawItems.map(item => ({item,yt:youtubeMediaSource(item.url)}));
   for (const {item,yt} of sources) {
     if (!yt?.asset) continue;
@@ -62,14 +78,19 @@ export function mediaCatalog(rawItems, pageUrl, documentId) {
     const source = yt || xMediaSource(item.url);
     if (source?.fragment) continue;
     const youtubeId = yt && (yt.publicId || assets.get(yt.asset));
-    const id = yt ? "youtube/" + (youtubeId || yt.asset) : source?.id || item.id || item.url;
+    const parent = !item.manifestChildren?.length && parents.get(relation(item, item.url));
+    const id = yt ? "youtube/" + (youtubeId || yt.asset) : source?.id || parent?.id || item.id || item.url;
     if (!groups.has(id)) groups.set(id, []);
     groups.get(id).push({item, ...source, youtubeId, width:source?.width || item.width, height:source?.height || item.height,
       audio:source?.audio || item.mediaType === "audio", bitrate:source?.bitrate || item.bitrate, ext:yt && (yt.ext || item.ext)});
   }
   const items = [], byId = new Map();
   for (const [id, members] of groups) {
-    let card = members[0].item;
+    let card = members.find(m => m.item.id === id)?.item || members[0].item;
+    if (card.manifestChildren?.length) {
+      card = {...card};
+      for (const key of ["poster","title","duration"]) card[key] ||= members.find(m => m.item[key])?.item[key];
+    }
     if (members[0].path) {
       // Observations arrive newest first. Keep the current URL, including all request parameters.
       const paths = new Map();
@@ -119,8 +140,9 @@ export function availableQualities(card, inspected = []) {
     const path = q.url && (xMediaSource(q.url) || youtubeMediaSource(q.url))?.path;
     if (!path) return q;
     const observedId = observed + path;
+    const observedChoice = detected.get(observedId);
     detected.delete(observedId);
-    return {...q, observedId};
+    return {...observedChoice, ...q, observedId};
   });
   const live = inspected.some(q => q.id === "source" && q.live);
   return [...variants, ...Array.from(detected.values(), q => live ? {...q, live:true} : q)].sort(sourceOrder);

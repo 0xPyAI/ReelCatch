@@ -71,6 +71,53 @@ test("FIFO queue preserves media while paused, survives worker recreation and ke
   await manager.clear(); await manager.pump();
 });
 
+test("restart recovery restores the same stream job after losing session storage, respects pause, and clears its saved recipe", async t => {
+  const local = store(), session = store(), launches = [], stopped = [];
+  globalThis.chrome = {storage:{local,session},runtime:{getURL:s=>"chrome-extension://test/"+s,getContexts:async()=>[]},
+    downloads:{search:async()=>[]}};
+  t.after(() => { delete globalThis.chrome; });
+  await local.set({preferences:{restartStreams:true,history:true}});
+  const engine = async m => { if (m.action === "start") launches.push(m); if (m.action === "cancel") stopped.push(m.id); };
+  const create = () => createJobs(engine,async()=>{});
+  let mgr = create();
+  const recipe = {item:{url:"https://site.test/clip.m3u8?Signature=temporary",kind:"hls"},options:normalizeOptions({}),
+    process:true,sourceKey:"stream",filename:"test.mp4",site:"site.test",sessionOnly:false};
+  const [id] = await mgr.add([recipe]);
+  for (let i=0; !launches.length && i<60; i++) await delay(3);
+  assert.equal(launches[0].checkpoint,true);
+  await mgr.fromEngine({type:"STREAM_PROGRESS",id,value:0.2,activity:{phase:"fetching",completed:2,total:10}});
+  await mgr.control("PAUSE",id);
+  await session.remove(Object.keys(session.data));
+  mgr = create(); await mgr.recover();
+  assert.equal((await mgr.list())[0].status,"paused");
+  assert.equal(launches.length,1);
+  await mgr.control("RESUME",id);
+  for (let i=0; launches.length < 2 && i<60; i++) await delay(3);
+  assert.equal(launches[1].id,id); assert.equal(launches[1].url,recipe.item.url);
+  await mgr.control("CANCEL",id);
+  assert.deepEqual(stopped,[id]); assert.doesNotMatch(JSON.stringify(local.data),/Signature=temporary/);
+  await mgr.pump();
+});
+
+test("playlist skips an existing rendition across quality settings and requeues a removed or different output", async t => {
+  const local = store(), session = store(), native = new Map([[1,{state:"complete",exists:true}]]);
+  globalThis.chrome = {storage:{local,session},runtime:{getURL:s=>s,getContexts:async()=>[]},
+    downloads:{search:async({id})=>native.has(id)?[native.get(id)]:[],download:async()=>2}};
+  t.after(() => { delete globalThis.chrome; });
+  const original = {id:"old",filename:"one.mp4",status:"complete",downloadId:1,sourceKey:"old",savedKey:"highest",renditionKey:"720",kind:"file"};
+  await local.set({jobs:[original]});
+  const mgr = createJobs(async()=>{},async()=>{});
+  const recipe = {item:{url:"https://s.test/a.mp4",kind:"file"},options:normalizeOptions({}),savedKey:"ceiling",renditionKey:"720",sourceKey:"a",filename:"one.mp4"};
+  const batch = {skipSaved:true};
+  assert.deepEqual(await mgr.add([recipe],batch),{ids:[],skipped:1,active:0});
+  const other = await mgr.add([{...recipe,sourceKey:"b",renditionKey:"480"}],batch);
+  assert.equal(other.ids.length,1);
+  native.get(1).exists = false;
+  const restored = await mgr.add([{...recipe,savedKey:"allowed"}],batch);
+  assert.equal(restored.ids.length,1);
+  await mgr.pump(); await delay(15);
+});
+
 test("private and regular queues isolate identical links and a paused native download resumes after the source session ends", async t => {
   const local = store(), session = store(), native = new Map();
   globalThis.chrome = {storage: {local, session}, runtime: {getContexts: async () => []}, downloads: {

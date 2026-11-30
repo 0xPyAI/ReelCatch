@@ -1,4 +1,6 @@
 import { hostOf, normalizeSettings, readSettings, siteSettings } from "./preferences.js";
+import {createClipEditor} from "./clip-editor.js";
+import {setupPlaylist} from "./panel-playlist.js";
 import { setupDialogs } from "./panel-options.js";
 import { createPreviews } from "./previews.js";
 import { mediaCatalog } from "./catalog.js";
@@ -12,9 +14,17 @@ let settings = normalizeSettings(), selecting = false, canOpenFiles = false, del
 const selected = new Set();
 const mediaRows = new Map();
 const previews = createPreviews(id => send("PREVIEW_ART", {itemId:id}), notify,
-  () => chrome.tabs.connect(tab.id, {name:"reelcatch-youtube-preview",frameId:0}));
-const dialogs = setupDialogs(send, () => show("jobs"), id => mediaRows.get(id)?.preview.open(), notify);
+  () => chrome.tabs.connect(tab.id, {name:"reelcatch-youtube-preview",frameId:0}),
+  createClipEditor((tile, clips) => send("SAVE_CLIPS", {itemId:tile.item.id, options:tile.quality.downloadOptions(), clips})));
+const dialogs = setupDialogs(send, () => show("jobs"), id => mediaRows.get(id)?.preview.open(), notify, async id => {
+  await send("RESCAN_TAB", {fresh:true}); await refreshMedia();
+  const fresh = list.find(item => item.id === id) || await send("REFRESH_ITEM", {itemId:id});
+  if (!fresh) throw new Error("This source has left the page.");
+  return fresh;
+});
 let tab, windowId, mode = "media", jobs = [], list = [], listRevision = 0, jobRevision = 0, noticeTimer, mediaFrame;
+
+const closePlaylist = setupPlaylist(send, () => siteSettings(settings, hostOf(tab?.url)), () => show("jobs"), notify);
 
 function el(tag, cls, text) {
   const node = document.createElement(tag);
@@ -108,7 +118,7 @@ function mediaCard(item) {
     picker.append(qualityText, select);
     const more = button("···", "more-source", () => {
       previews.stop();
-      return dialogs.open(row.item, row.prefs, tab?.title, quality);
+      return dialogs.open(row.item, row.prefs, tab?.title, quality, tab?.url);
     });
     download.setAttribute("aria-describedby", qualityText.id);
     more.setAttribute("aria-haspopup","dialog");
@@ -120,7 +130,7 @@ function mediaCard(item) {
       const label = state.format && state.format !== "source" ? "Download " + state.format.toUpperCase() : "Download";
       download.textContent = label;
       download.setAttribute("aria-label", label + " — " + name.textContent);
-    });
+    }, (master, children) => { void send("MANIFEST_MEMBERS", {itemId:master.id, url:master.url, children}).catch(() => {}); });
     select.onchange = () => quality.choose(select.value);
     select.onfocus = select.onpointerdown = () => quality.retry();
     const preview = previews.create(item, title, quality);
@@ -348,7 +358,7 @@ async function updateTab() {
   tab = next;
   const supported = /^https?:\/\//.test(tab?.url || "");
   $("site").textContent = supported ? new URL(tab.url).hostname : "Current tab";
-  if (changed) { dialogs.invalidate(); selecting = false; selected.clear(); list = []; renderMedia(); }
+  if (changed) { dialogs.invalidate(); closePlaylist(); selecting = false; selected.clear(); list = []; renderMedia(); }
   await refreshMedia();
   if (changed && supported) send("RESCAN_TAB").catch(() => {});
 }

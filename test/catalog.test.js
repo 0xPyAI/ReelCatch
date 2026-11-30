@@ -167,13 +167,13 @@ test("the quality picker merges detected files with every master variant and pre
   picker.update(card, prefs);
   picker.setVisible(true);
   await loaded;
-  assert.equal(fetcher.mock.callCount(), 1);
+  assert.deepEqual(fetcher.mock.calls.map(c => c.arguments[0]), [master.url, high.url + "?tag=9"]);
   assert.deepEqual(state.entries.filter(q => q.height).map(q => [q.height,q.bitrate]), [[1170,900000],[1170,700000],[1170,undefined],[562,170000]]);
   assert.deepEqual(picker.downloadOptions(), {choice:"v-0-1170-900000",qualityLabel:"1170p"});
   assert.equal(state.entries[0].label, "Automatic · 562p");
   picker.choose("v-1-1170-700000");
   picker.update({...card, title:"Updated page title"}, {...prefs,qualityHeight:480});
-  assert.equal(fetcher.mock.callCount(), 1);
+  assert.equal(fetcher.mock.callCount(), 2);
   assert.deepEqual(picker.downloadOptions(), {choice:"v-1-1170-700000",qualityLabel:"1170p"});
   assert.equal(downloadSource(card, {...picker.downloadOptions(),qualityHeight:360}).item.url, master.url);
   picker.choose("auto");
@@ -197,9 +197,9 @@ test("fixed files offer original video and audio exports and an unreadable maste
   const fetcher = t.mock.method(globalThis, "fetch", async () => { throw new Error("Playlist unavailable"); });
   picker.update({url:"https://example.test/movie.mp4",kind:"file",height:720}, prefs);
   picker.setVisible(true);
-  assert.deepEqual(state.entries.map(q => q.label), ["720p · Original","Audio only · M4A","Audio only · MP3"]);
+  assert.deepEqual(state.entries.map(q => q.label), ["720p · Original","Audio only · M4A", ...[128,192,320].map(n => "Audio only · MP3 · " + n + " kbps")]);
   picker.choose("export/mp3");
-  assert.deepEqual(picker.downloadOptions(), {choice:"auto",format:"mp3",qualityLabel:"MP3"});
+  assert.deepEqual(picker.downloadOptions(), {choice:"auto",format:"mp3",qualityLabel:"MP3",mp3Kbps:192});
   picker.choose("auto");
   assert.equal(fetcher.mock.callCount(), 0);
   const card = mediaCatalog([master, low]).items[0];

@@ -128,8 +128,9 @@ export function inspectFileQuality(source, signal, fetchMedia) {
       if (bytesRead > 2 * 1024 * 1024) input.dispose();
     });
     const video = await input.getPrimaryVideoTrack();
-    if (video) return [{id: "source", height: await video.getDisplayHeight()}];
-    return await input.getPrimaryAudioTrack() ? [{id: "source", audio: true}] : [];
+    if (video) return [{id: "source", height: await video.getDisplayHeight(), duration:await input.getDurationFromMetadata([video]).catch(() => null)}];
+    const audio = await input.getPrimaryAudioTrack();
+    return audio ? [{id:"source", audio:true, duration:await input.getDurationFromMetadata([audio]).catch(() => null)}] : [];
   });
 }
 
@@ -179,7 +180,7 @@ function subtitleText(value, start, end) {
 
 /** Converts a single direct media URL or a completed local media file into the requested container. */
 export async function exportMedia(source, writable, {
-  format = "mp4", audioLanguage = "", subtitle, start, end, signal, onProgress = () => {}, fetchMedia,
+  format = "mp4", audioLanguage = "", mp3Kbps, tags, subtitle, start, end, signal, onProgress = () => {}, fetchMedia,
 } = {}) {
   if (!Object.hasOwn(outputFormats, format)) throw new Error("Unsupported export format.");
   for (const time of [start, end]) {
@@ -188,12 +189,14 @@ export async function exportMedia(source, writable, {
   if (end != null && end <= (start ?? 0)) throw new Error("Clip end must follow clip start.");
   signal?.throwIfAborted();
   const audioOnly = format === "mp3" || format === "m4a";
+  const bitrate = format === "mp3" && [128,192,320].includes(mp3Kbps) ? mp3Kbps * 1000 : 0;
   if (audioOnly && subtitle) throw new Error("Captions can be embedded in video exports.");
   const text = subtitle ? subtitleText(subtitle.vtt, start || 0, end ?? Infinity) : "";
   const preferences = languagePreferences(audioLanguage);
   const input = new Input({ formats: ALL_FORMATS.filter(item => item !== HLS), source: sourceFor(source, fetchMedia) });
   const Format = outputFormats[format];
   const output = new Output({ format: new Format(), target: new StreamTarget(writable, { chunked: true }) });
+  if (tags) output.setMetadataTags(tags);
   let conversion;
   const abort = () => {
     input.dispose();
@@ -205,7 +208,7 @@ export async function exportMedia(source, writable, {
     if (audioOnly && !selected) throw new Error("The source contains no audio track.");
     if (!audioOnly && !(await input.getPrimaryVideoTrack())) throw new Error("The source contains no video track.");
     const targetAudio = format === "mp3" ? "mp3" : format === "m4a" ? "aac" : null;
-    if (targetAudio && (await selected.getCodec() !== targetAudio || start || end != null)) {
+    if (targetAudio && (bitrate || await selected.getCodec() !== targetAudio || start || end != null)) {
       await registerAudioFallback(targetAudio);
     }
     if (start && start >= await input.computeDuration()) throw new Error("The clip starts after the media ends.");
@@ -219,8 +222,8 @@ export async function exportMedia(source, writable, {
       audio: async track => {
         if ((audioOnly || preferences.length) && track !== selected) return { discard: true };
         if (!targetAudio) return {};
-        const options = {codec: targetAudio};
-        if (targetAudio === "mp3" && await track.getCodec() !== "mp3" && await track.getNumberOfChannels() > 2) {
+        const options = bitrate ? {codec:targetAudio, bitrate, forceTranscode:true} : {codec:targetAudio};
+        if (targetAudio === "mp3" && (bitrate || await track.getCodec() !== "mp3") && await track.getNumberOfChannels() > 2) {
           options.numberOfChannels = 2;
         }
         return options;

@@ -46,7 +46,7 @@ async function makeStill(tile, item, signal) {
   try {
     await attachPreview(video, item, sourceSignal);
     if (video.readyState < 1) await waitFor(video, "loadedmetadata", sourceSignal);
-    tile.quality.noteHeight(item.url, video.videoHeight);
+    tile.quality.noteHeight(item.url, video.videoHeight, video.duration);
     if (Number.isFinite(video.duration) && video.duration > 0.3 && (!video.seekable.length || video.seekable.start(0) < 0.1)) {
       video.currentTime = Math.min(1, video.duration / 8);
       if (video.seeking) await waitFor(video, "seeked", sourceSignal);
@@ -71,7 +71,7 @@ async function makeStill(tile, item, signal) {
   } finally { if (!parked) release(); }
 }
 
-export function createPreviews(getArtwork, notify, connectPage) {
+export function createPreviews(getArtwork, notify, connectPage, clips) {
   const tiles = new Map(), waiting = new Set();
   const playerDialog = document.getElementById("preview-dialog");
   let running = 0, active, hoverTimer, hoverTile;
@@ -99,7 +99,7 @@ export function createPreviews(getArtwork, notify, connectPage) {
     previous.owner.abort();
     previous.media?.remove();
     controls(previous.tile);
-    if (previous.full && playerDialog.open) playerDialog.close();
+    if (previous.full) { clips?.close(); if (playerDialog.open) playerDialog.close(); }
     schedule(previous.tile);
   }
 
@@ -121,6 +121,7 @@ export function createPreviews(getArtwork, notify, connectPage) {
     active = current;
     if (full) {
       document.getElementById("preview-title").textContent = tile.title;
+      clips?.open(tile, () => current.media?.currentTime ?? current.pageTime);
       playerDialog.showModal();
     }
     controls(tile);
@@ -139,6 +140,7 @@ export function createPreviews(getArtwork, notify, connectPage) {
         if (owner.signal.aborted || current.media !== image) return;
         if (message.frame?.startsWith("data:image/jpeg;base64,")) {
           image.src = message.frame;
+          if (full) { current.pageTime = message.time; clips?.duration(message.duration); }
           if (first) {
             first = false; clearTimeout(deadline);
             if (full) {
@@ -183,7 +185,8 @@ export function createPreviews(getArtwork, notify, connectPage) {
         void tryNext();
       }
       media.addEventListener("error", failed, {signal});
-      media.addEventListener("loadedmetadata", () => tile.quality.noteHeight(item.url, media.videoHeight), {signal});
+      media.addEventListener("loadedmetadata", () => tile.quality.noteHeight(item.url, media.videoHeight, media.duration), {signal});
+      if (full) media.addEventListener("durationchange", () => clips?.duration(media.duration), {signal});
       media.addEventListener("ended", () => { if (!full) stop(); }, {signal});
       const timeout = setTimeout(failed, full && tile.item.pagePreviewId && !triedPage ? 3500 : candidates.length > 1 ? 6000 : 18000);
       signal.addEventListener("abort", () => clearTimeout(timeout), {once:true});

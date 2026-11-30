@@ -67,7 +67,7 @@
         if (canvas.width !== width || canvas.height !== height) { canvas.width = width; canvas.height = height; }
         context.drawImage(video, 0, 0, width, height);
         lastTime = video.currentTime;
-        port.postMessage({frame:canvas.toDataURL("image/jpeg", 0.73)});
+        port.postMessage({frame:canvas.toDataURL("image/jpeg", 0.73), time:lastTime, duration:Number.isFinite(video.duration) ? video.duration : null});
       } catch { close(); }
     });
   });

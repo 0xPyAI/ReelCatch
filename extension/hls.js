@@ -2,6 +2,7 @@ import {
   BufferSource, Conversion, CustomPathedSource, HLS_FORMATS, Input,
   Mp4OutputFormat, Output, StreamTarget, UrlSource,
 } from "./vendor/mediabunny.mjs";
+import {byteCount} from "./discovery.js";
 import { preferredVideoChoice } from "./preferences.js";
 
 const MAX_PLAYLIST_BYTES = 8 * 1024 * 1024;
@@ -176,7 +177,7 @@ async function readPlaylist(url, signal, {inherited = new Map(), cache = "defaul
       lines.push(expanded);
     }
   }
-  return { url: finalUrl, lines, definitions, keyUrls };
+  return { url: finalUrl, lines, definitions, keyUrls, revision:response.headers.get("etag") || response.headers.get("last-modified") || "" };
 }
 
 function assertMediaPlaylist({ lines }, allowLive = false) {
@@ -232,19 +233,89 @@ function audioPlaylists(playlist) {
   return [...tracks.values()];
 }
 
-export async function inspectHls(url, signal, fetchMedia) {
+function vodDuration(playlist) {
+  if (!playlist.lines.includes("#EXT-X-ENDLIST")) return 0;
+  return playlist.lines.reduce((sum, line) => sum + (line.startsWith("#EXTINF:") ? parseFloat(line.slice(8)) : 0), 0);
+}
+
+async function sampleVodBitrate(playlist, signal, fetchMedia = anonymousFetch) {
+  let seconds = 0, range = 0, declared = 0, bytes = 0, measured = 0, first;
+  for (const line of playlist.lines) {
+    if (line.startsWith("#EXTINF:")) seconds = parseFloat(line.slice(8));
+    else if (line.startsWith("#EXT-X-BYTERANGE:")) range = parseInt(line.slice(17), 10);
+    else if (line.startsWith("#EXT-X-BITRATE:")) declared = Number(line.slice(15)) * 1000;
+    else if (!line.startsWith("#") && seconds > 0) {
+      if (range > 0 || declared > 0) { bytes += range || declared * seconds / 8; measured += seconds; }
+      else first ||= {url:httpUrl(line, playlist.url), seconds};
+      range = 0; seconds = 0;
+    }
+  }
+  if (measured) return 8 * bytes / measured;
+  if (!first || playlist.keyUrls.has(first.url)) return 0;
+  const budget = AbortSignal.timeout(1600);
+  try {
+    const res = await fetchMedia(first.url, {headers:{Range:"bytes=0-0"}, signal:signal ? AbortSignal.any([signal,budget]) : budget});
+    await res.body?.cancel();
+    return res.ok && !res.headers.has("content-encoding") ? 8 * (byteCount(res.headers, res.status) || 0) / first.seconds : 0;
+  } catch { signal?.throwIfAborted(); return 0; }
+}
+
+export async function inspectHls(url, signal, fetchMedia, details = false) {
   const playlist = await readPlaylist(url, signal, {fetchMedia});
-  return choices(playlist).map(({ id, label, line, url, width, height, bitrate, fields }) => {
+  const variants = choices(playlist);
+  let sample = playlist;
+  if (details && variants[0].line && !(details.duration > 0)) {
+    const budget = AbortSignal.timeout(3500);
+    try { sample = await readPlaylist(variants[0].url, signal ? AbortSignal.any([signal,budget]) : budget, {inherited:playlist.definitions, fetchMedia}); }
+    catch { signal?.throwIfAborted(); sample = null; }
+  }
+  const duration = details && (details.duration || sample && vodDuration(sample));
+  const live = details && sample?.lines.some(line => line.startsWith("#EXTINF:")) && !sample.lines.includes("#EXT-X-ENDLIST");
+  const sampledRate = details && !variants[0].bitrate && sample?.lines.includes("#EXT-X-ENDLIST")
+    ? await sampleVodBitrate(sample, signal, fetchMedia) : 0;
+  const results = variants.map(({ id, label, line, url, width, height, bitrate, fields }) => {
     const quality = {id, label};
     if (line) quality.url = url;
     if (width > 0) quality.width = width;
     if (height > 0) quality.height = height;
     if (bitrate > 0) quality.bitrate = bitrate;
+    else if (id === variants[0].id && sampledRate > 0) quality.outputBitrate = sampledRate;
     const codecs = fields?.get("CODECS")?.split(",");
     if (!height && codecs?.every(codec => /^(?:mp4a|aac|ac-3|ec-3|opus|flac|alac)(?:\.|$)/i.test(codec.trim()))) quality.audio = true;
     if (!line && !playlist.lines.includes("#EXT-X-ENDLIST")) quality.live = true;
     return quality;
   }).concat(audioPlaylists(playlist));
+  return results.map(q => duration > 0 ? {...q, duration} : live ? {...q, live:true} : q);
+}
+
+export async function hlsSamples(url, options, signal, fetchMedia) {
+  const root = await readPlaylist(url, signal, {fetchMedia});
+  const variants = choices(root);
+  const track = options.choice?.startsWith("audio-hls/") && audioPlaylists(root).find(t => t.id === options.choice);
+  const variant = track || (options.choice && options.choice !== "auto" ? variants.find(v => v.id === options.choice)
+    : preferredVideoChoice(variants, options.qualityHeight));
+  if (!variant) throw new Error("The selected HLS quality is no longer listed.");
+  const urls = new Set([variant.url]);
+  if (variant.line) for (const type of ["VIDEO","AUDIO"]) {
+    const path = preferredRendition(root, variant, type, options.audioLanguage)?.fields.get("URI");
+    if (path) urls.add(httpUrl(path, root.url));
+  }
+  const samples = [];
+  for (const path of urls) {
+    const child = path === root.url ? root : await readPlaylist(path, signal, {inherited:root.definitions, fetchMedia});
+    assertMediaPlaylist(child, true);
+    const segment = child.lines.findIndex(line => !line.startsWith("#"));
+    const head = child.lines.slice(0, segment);
+    const init = head.findLast(line => line.startsWith("#EXT-X-MAP:"));
+    if (init) {
+      const fields = attributes(init);
+      samples.push({url:httpUrl(fields.get("URI"), child.url), offset:Number(fields.get("BYTERANGE")?.split("@")[1] || 0)});
+    }
+    const range = head.findLast(line => line.startsWith("#EXT-X-BYTERANGE:"));
+    samples.push({url:httpUrl(child.lines[segment], child.url), offset:Number(range?.split("@")[1] || 0)});
+    if (samples.some(sample => child.keyUrls.has(sample.url))) throw new Error("The playlist uses one URL for both media and a key.");
+  }
+  return samples;
 }
 
 export async function inspectHlsTracks(url, signal, fetchMedia) {
@@ -658,7 +729,9 @@ async function createInput(playlist, variant, signal, settings) {
 
   // Only prechecked playlists and their declared media and identity keys
   // reach the demuxer. Keys use a separate, size-limited, uncached HTTP read.
-  const download = segmentDownloads(resources, signal, settings.onActivity, settings);
+  const fetchParts = settings.checkpoint ? await settings.checkpoint.wrap(settings.fetchMedia, JSON.stringify(
+    Array.from(media, ([url, doc]) => [url, doc.url, doc.revision, doc.lines]))) : settings.fetchMedia;
+  const download = segmentDownloads(resources, signal, settings.onActivity, {...settings, fetchMedia:fetchParts});
   const source = new CustomPathedSource(playlist.url, async ({ path }) => {
     signal.throwIfAborted();
     const url = httpUrl(path);
@@ -684,6 +757,7 @@ async function createInput(playlist, variant, signal, settings) {
 
 export async function saveHls(url, choiceId, writable, settings = {}) {
   const {signal, onProgress, recordLive, maxDuration} = settings;
+  const audioChoice = choiceId?.startsWith("audio-hls/") && choiceId;
   const controller = new AbortController();
   const active = signal ? AbortSignal.any([controller.signal, signal]) : controller.signal;
   let input;
@@ -704,6 +778,7 @@ export async function saveHls(url, choiceId, writable, settings = {}) {
     const variant = !choiceId || choiceId === "auto"
       ? preferredVideoChoice(options, settings.qualityHeight) : options.find(item => item.id === choiceId);
     if (!variant) throw new Error("This quality is no longer available. Refresh the list of qualities.");
+    settings.onChoice?.(audioChoice || variant.id);
     ({input, recording} = await createInput(playlist, variant, active, settings));
     const video = await input.getPrimaryVideoTrack();
     const audio = await audioForInput(input, video, settings.audioLanguage);

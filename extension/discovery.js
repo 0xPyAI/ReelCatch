@@ -101,7 +101,7 @@ function dispositionFilename(header) {
   return (plain?.[1]?.replace(/\\(["\\])/g, '$1') ?? plain?.[2]?.trim() ?? '').split(/[/\\]/).pop();
 }
 
-function byteCount(headers, status) {
+export function byteCount(headers, status) {
   const range = headers.get('content-range');
   if (range) {
     const parts = /^bytes\s+(\d+)-(\d+)\/(\d+)$/i.exec(range.trim());

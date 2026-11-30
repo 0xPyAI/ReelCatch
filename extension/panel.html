@@ -26,7 +26,7 @@
         <button id="save-selection" class="primary" type="button" disabled>Download selected</button>
       </div>
       <div id="media-list" class="source-list"></div>
-      <div class="footer tools"><button type="button" class="text-button" id="add-links">Add links</button><button type="button" class="text-button" id="select-mode">Select</button><button type="button" class="text-button" id="scan">Scan again</button></div>
+      <div class="footer tools"><button type="button" class="text-button" id="add-links">Add links</button><button type="button" class="text-button" id="playlist">Playlist</button><button type="button" class="text-button" id="select-mode">Select</button><button type="button" class="text-button" id="scan">Scan again</button></div>
     </section>
     <section id="jobs-view" aria-label="Download activity" hidden>
       <div class="history-tools"><input type="search" id="history-search" placeholder="Search downloads" aria-label="Search downloads"><button class="text-button" id="open-folder" type="button">Open folder</button></div>
@@ -37,10 +37,13 @@
   <dialog id="download-options" aria-labelledby="options-title">
     <form id="download-form">
       <header class="dialog-heading"><div><h2 id="options-title">Download options</h2><p id="option-source" class="help"></p></div><button data-close type="button" class="text-button">Close</button></header>
-      <div class="source-tools"><button type="button" class="secondary" id="open-preview">Open player</button><button type="button" class="secondary" id="copy-source">Copy link</button></div>
+      <div class="source-tools"><button type="button" class="secondary" id="open-preview">Open player</button><button type="button" class="secondary" id="copy-source">Copy link</button><button type="button" class="secondary" id="check-link">Check link</button><button type="button" class="secondary" id="recover-link" hidden>Rescan &amp; recheck</button></div>
+      <p class="help" id="link-status" role="status" hidden></p>
       <label>Action<select id="intent"><option value="download">Download media</option><option value="record">Record live HLS</option><option value="subtitle">Save subtitles separately</option></select></label>
       <label id="label-format">Output format<select id="format"></select></label>
       <label id="label-quality">Video quality<select id="quality"></select></label>
+      <label id="label-mp3" hidden>MP3 bitrate (kbps)<select id="mp3-rate"><option>128</option><option selected>192</option><option>320</option></select></label>
+      <label class="check" id="label-tags" hidden><input type="checkbox" id="audio-tags">Embed title and available cover art</label>
       <label id="label-audio">Audio track<select id="audio-track"></select></label>
       <label id="label-captions">Subtitles<select id="captions"></select></label>
       <label id="label-caption-format" hidden>Subtitle file<select id="caption-format"><option value="vtt">WebVTT (.vtt)</option><option value="srt">SubRip (.srt)</option></select></label>
@@ -52,13 +55,31 @@
       <button class="primary" type="submit" id="confirm-download">Download</button>
     </form>
   </dialog>
-  <dialog id="preview-dialog" aria-labelledby="preview-title"><header class="dialog-heading"><h2 id="preview-title">Preview</h2><button type="button" class="text-button" data-close>Close</button></header><div id="preview-player"></div></dialog>
+  <dialog id="preview-dialog" aria-labelledby="preview-title"><header class="dialog-heading"><h2 id="preview-title">Preview</h2><button type="button" class="text-button" data-close>Close</button></header><div id="preview-player"></div>
+    <details id="highlight-tools"><summary>Highlights</summary>
+      <div class="source-tools"><button class="secondary" type="button" id="mark-start">Mark start</button><button class="secondary" type="button" id="mark-end">Mark end</button></div>
+      <label>Highlight name<input id="highlight-name" maxlength="140" placeholder="Optional"></label>
+      <button class="secondary" type="button" id="add-highlight">Add highlight</button>
+      <ul id="highlight-list"></ul><p class="help" role="status" id="highlight-status"></p>
+      <button class="primary" type="button" id="save-highlights">Download highlights</button>
+    </details></dialog>
   <dialog id="links-dialog" aria-labelledby="links-title">
     <form id="links-form"><header class="dialog-heading"><h2 id="links-title">Add media links</h2><button data-close type="button" class="text-button">Close</button></header>
       <label>Media URLs, separated by new lines or commas<textarea id="media-links" rows="5" required placeholder="https://example.com/video.m3u8"></textarea></label>
       <label>Source type<select id="link-type"><option value="auto">Detect from link</option><option value="hls">HLS playlist</option><option value="dash">DASH manifest</option></select></label>
       <p class="help">Use direct files or playlist URLs. Your download settings apply to each link.</p>
       <p id="links-error" class="error" role="status" hidden></p><button class="primary" type="submit">Add to queue</button>
+    </form>
+  </dialog>
+  <dialog id="playlist-dialog" aria-labelledby="playlist-title">
+    <form id="playlist-form"><header class="dialog-heading"><h2 id="playlist-title">Playlist</h2><button data-close type="button" class="text-button">Close</button></header>
+      <label>Import an M3U or PLS playlist<textarea id="playlist-url" rows="2" placeholder="Paste a playlist URL or entries"></textarea></label>
+      <button type="button" class="secondary" id="playlist-import">Load entries</button>
+      <div class="source-tools"><button type="button" class="text-button" id="playlist-all">Select all</button><button type="button" class="text-button" id="playlist-none">Clear selection</button></div>
+      <div id="playlist-entries" class="entry-list" aria-label="Playlist entries"></div>
+      <label>Video quality for selected entries<select id="playlist-quality"></select></label>
+      <label class="check"><input type="checkbox" id="playlist-skip" checked>Skip entries already saved at this quality</label>
+      <p id="playlist-status" class="help" role="status"></p><button class="primary" id="playlist-save" type="submit">Download selected</button>
     </form>
   </dialog>
   <dialog id="delete-dialog" aria-labelledby="delete-title"><form id="delete-form"><h2 id="delete-title">Delete downloaded file?</h2>

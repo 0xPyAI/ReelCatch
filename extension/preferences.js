@@ -2,6 +2,7 @@ import { safeFilename } from "./discovery.js";
 
 export const formats = ["source", "mp4", "mkv", "webm", "m4a", "mp3"];
 export const formatLabels = {source: "Original file / MP4 stream", mp4: "MP4 video", mkv: "Matroska video (.mkv)", webm: "WebM video", m4a: "M4A audio", mp3: "MP3 audio"};
+export const mp3Rates = [128, 192, 320];
 export const heights = [0, 2160, 1440, 1080, 720, 480, 360];
 const defaults = {
   format: "source", qualityHeight: 0, audioLanguage: "", subtitleLanguage: "", includeSubtitles: false,
@@ -44,7 +45,7 @@ export function normalizeSettings(input = {}) {
     includeSubtitles: bool(input.includeSubtitles, false), folder: folderPath(input.folder),
     template: text(input.template) || defaults.template, selector: "", saveAs: bool(input.saveAs, false),
     maxConcurrent: Number.isSafeInteger(concurrency) && concurrency > 0 ? concurrency : defaults.maxConcurrent,
-    history: bool(input.history, true), historyLimit: enumValue(Number(input.historyLimit), [0,10,40,80,200], 0),
+    restartStreams: bool(input.restartStreams, false), history: bool(input.history, true), historyLimit: enumValue(Number(input.historyLimit), [0,10,40,80,200], 0),
     notifications: bool(input.notifications, false), contextMenu: bool(input.contextMenu, true),
     sort: enumValue(input.sort, ["streams", "size", "name", "newest", "oldest"], "streams"),
     theme: enumValue(input.theme, ["system", "light", "dark"], "system"),
@@ -84,6 +85,8 @@ export function normalizeOptions(input = {}, settings = defaults) {
   return {intent, format, choice: text(input.choice, 600) || "auto", qualityHeight: enumValue(Number(input.qualityHeight ?? settings.qualityHeight), heights, 0),
     audioLanguage: text(input.audioLanguage ?? settings.audioLanguage), subtitleLanguage: text(settings.subtitleLanguage),
     caption: intent === "subtitle" || handleSubs ? caption : "none", captionFormat: input.captionFormat === "srt" ? "srt" : "vtt",
+    mp3Kbps: format === "mp3" ? enumValue(Number(input.mp3Kbps), mp3Rates, 192) : 0,
+    audioTags: ["mp3","m4a"].includes(format) && input.audioTags === true,
     start, end, maxDuration, name: text(input.name, 230), saveAs: bool(input.saveAs, settings.saveAs), qualityLabel: text(input.qualityLabel, 45)};
 }
 

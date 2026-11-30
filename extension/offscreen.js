@@ -1,5 +1,8 @@
-import { outputDetails, preferredCaption } from "./preferences.js";
+import { outputDetails, preferredCaption, preferredVideoChoice } from "./preferences.js";
 import { mediaRequest } from "./media-request.js";
+
+import {createCheckpoint} from "./checkpoint.js";
+import {audioMetadata} from "./audio-tags.js";
 
 const tasks = new Map();
 const folderName = "reelcatch-output";
@@ -148,7 +151,7 @@ async function save(message, task) {
           intermediate = await dir.getFileHandle(name, {create: true});
         }
         writable = await (intermediate || file).createWritable();
-        await saveStream(url, choice, writable, {signal, fetchMedia, finishSignal: task.finish.signal,
+        await saveStream(url, choice, writable, {signal, fetchMedia, checkpoint:task.checkpoint, onChoice:id => { task.resolvedChoice = id; }, finishSignal: task.finish.signal,
           recordLive: options.intent === "record", maxDuration: options.maxDuration,
           qualityHeight: options.qualityHeight, audioLanguage: options.audioLanguage,
           waitIfPaused: task.gate.wait,
@@ -165,7 +168,10 @@ async function save(message, task) {
         const {exportMedia} = await import("./export-media.js");
         report.onActivity({phase: "converting"});
         writable = await file.createWritable();
+        const metadata = options.audioTags ? await audioMetadata(item, options.name, fetchMedia, signal) : {};
+        if (metadata.warning) task.warning = [task.warning, metadata.warning].filter(Boolean).join(" ");
         await exportMedia(source, writable, {format: ext, fetchMedia, audioLanguage: options.audioLanguage, subtitle: caption,
+          tags:metadata.tags, mp3Kbps:options.mp3Kbps,
           start: options.start || undefined, end: options.end || undefined, signal,
           onProgress: v => report.onProgress(intermediate ? 0.65 + v * 0.35 : v)});
         await closeTarget(writable);
@@ -176,7 +182,7 @@ async function save(message, task) {
     const result = await file.getFile();
     if (!result.size) throw new Error("The stream contained no downloadable video or audio.");
     task.blobUrl = URL.createObjectURL(result);
-    const response = await chrome.runtime.sendMessage({type: "STREAM_READY", id, url: task.blobUrl, warning: task.warning});
+    const response = await chrome.runtime.sendMessage({type: "STREAM_READY", id, url: task.blobUrl, warning: task.warning, resolvedChoice:task.resolvedChoice});
     if (!response?.ok) throw new Error(response?.error || "The browser could not accept the finished video.");
   } catch (error) {
     if (writable) await writable.abort().catch(() => {});
@@ -191,6 +197,16 @@ async function save(message, task) {
 }
 
 async function handle(message) {
+  if (message.action === "resolution") {
+    const {item, options} = message, signal = AbortSignal.timeout(12000), request = mediaRequest(options.sessionOrigin);
+    if (item.kind === "dash") return (await import("./dash.js")).resolveDashQuality(item.url, options, signal, request);
+    const variants = await (await import("./hls.js")).inspectHls(item.url, signal, request);
+    return preferredVideoChoice(variants.filter(v => !v.id.startsWith("audio-hls/")), options.qualityHeight).id;
+  }
+  if (message.action === "check") {
+    const {checkLink} = await import("./link-check.js");
+    return checkLink(message.item, message.options, AbortSignal.timeout(18000), mediaRequest(message.options.sessionOrigin));
+  }
   if (message.action === "active") return [...tasks.keys()];
   if (message.action === "details") return inspectDetails(message.item, message.sessionOrigin, message.tracksOnly);
   if (message.action === "inspect") {
@@ -201,6 +217,7 @@ async function handle(message) {
     if (!/^[a-f0-9-]{36}$/.test(message.id)) throw new Error("Invalid download identifier.");
     if (!tasks.has(message.id)) {
       const task = {controller: new AbortController(), finish: new AbortController(), files: [], gate: transferGate()};
+      if (message.checkpoint && message.options.intent === "download" && ["hls","dash"].includes(message.kind)) task.checkpoint = createCheckpoint(message.id);
       tasks.set(message.id, task);
       void save(message, task);
     }
@@ -216,6 +233,7 @@ async function handle(message) {
     } else task.gate.resume();
     return;
   }
+  if (message.action === "stop-checkpoint") return tasks.get(message.id)?.checkpoint?.stop();
   if (message.action === "cancel") {
     const task = tasks.get(message.id);
     if (task) {

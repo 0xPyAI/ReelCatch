@@ -1,8 +1,10 @@
 import { classifyMedia, fromResponse } from "./discovery.js";
-import { downloadPath, hostOf, normalizeOptions, outputDetails, readSettings, siteSettings } from "./preferences.js";
+import { defaultTitle, downloadPath, hostOf, normalizeOptions, outputDetails, readSettings, siteSettings } from "./preferences.js";
+import {outputKey} from "./output-key.js";
 import { createJobs } from "./jobs.js";
-import { sessionFor } from "./media-request.js";
-import { availableQualities, downloadSource, mediaCatalog, xMediaSource } from "./catalog.js";
+import {importPlaylist, playlistItem} from "./playlist.js";
+import { mediaRequest, sessionFor } from "./media-request.js";
+import { availableQualities, downloadSource, mediaCatalog, signedResource, xMediaSource } from "./catalog.js";
 import {publishedYoutubeMedia, youtubeMediaSource, youtubeVideoId} from "./youtube.js";
 
 const httpPages = ["http://*/*", "https://*/*"];
@@ -60,11 +62,16 @@ function captionSources(value) {
 function addCandidate(state, data, frame) {
   const url = mediaUrl(data.url);
   if (!url) return false;
-  const current = state.items.find(item => item.url === url);
+  let current = state.items.find(item => item.url === url);
+  if (!current) {
+    const identity = signedResource(url);
+    if (identity) current = state.items.find(item => item.frame === frame && signedResource(item.url) === identity);
+  }
   const format = data.kind ? {kind: data.kind, ext: data.ext, mediaType: data.mediaType} : classifyMedia(url, data.mime);
   if (!current && !format) return false;
   const item = current || {id: crypto.randomUUID(), url, ...format};
   let dirty = !current;
+  if (item.url !== url) { item.url = url; delete item.manifestChildren; dirty = true; }
   if (frame && item.frame !== frame) { item.frame = frame; dirty = true; }
   const poster = mediaUrl(data.poster);
   if (poster && poster !== item.poster) { item.poster = poster; dirty = true; }
@@ -232,12 +239,16 @@ async function pageContext(tabId) {
   return Number.isInteger(tabId) ? chrome.tabs.get(tabId).catch(() => ({})) : {};
 }
 
-async function makeRecipe(card, input, settings, tab, pageText) {
+async function makeRecipe(card, input, settings, tab, pageText, batch) {
   const site = hostOf(mediaUrl(tab.url)) || hostOf(card.url);
   const prefs = siteSettings(settings, site);
   const requested = normalizeOptions(input, prefs);
   const selected = downloadSource(card, requested);
-  const item = selected.item;
+  const {manifestChildren, ...item} = selected.item;
+  if (requested.audioTags && !item.poster && tab.id != null) {
+    const pictures = await pageArtwork(tab.id, card.id).catch(() => []);
+    item.poster = pictures.find(url => mediaUrl(url));
+  }
   if (card.pagePreviewId && !item.title && tab.title) item.title = tab.title.replace(/ - YouTube$/, "");
   const options = {...selected.options, sessionOrigin:sessionFor(tab.url, item.url, prefs.sessionMedia)};
   if (options.intent === "record" && item.kind !== "hls") throw new Error("Live recording requires an HLS source.");
@@ -247,7 +258,6 @@ async function makeRecipe(card, input, settings, tab, pageText) {
   }
   const filename = downloadPath(item, options, prefs, {host: site, pageTitle: tab.title, selectedText});
   const {process} = outputDetails(item, options);
-  // Only the session recipe contains the media URL, which can include a signed query.
   // An X master may arrive after its rendition was queued. Compare the user's requested output across both URLs.
   let identity = [item.url, options, filename];
   if (card.renditions) {
@@ -255,14 +265,22 @@ async function makeRecipe(card, input, settings, tab, pageText) {
     if (/\{(?:site|hostname)\}/.test(prefs.template)) destination.site = site;
     identity = [card.id, requested, options.sessionOrigin, destination];
   }
-  const inputBytes = new TextEncoder().encode(JSON.stringify(identity));
-  const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", inputBytes));
-  const sourceKey = Array.from(digest, n => n.toString(16).padStart(2, "0")).join("");
-  return {item, options, filename, site, process, sourceKey, sourceTabId: tab.id, pageUrl: mediaUrl(tab.url),
+  const {name, saveAs, qualityLabel, choice, qualityHeight, ...transform} = requested;
+  const asset = card.renditions ? card.id : signedResource(item.url) || item.url;
+  const route = card.renditions?.find(r => r.url === item.url)?.id || "";
+  const [sourceKey, outputGroup] = await Promise.all([outputKey(identity), outputKey([asset, route, transform])]);
+  const savedKey = await outputKey([outputGroup, choice, choice === "auto" && item.kind !== "file" ? qualityHeight : 0]);
+  let resolved = item.kind === "file" ? "source" : options.choice !== "auto" ? options.choice : "";
+  if (!resolved && batch?.previousGroups.has(outputGroup)) {
+    resolved = await engine({action:"resolution", item, options}).catch(() => "");
+  }
+  const renditionKey = resolved ? await outputKey([outputGroup, resolved]) : "";
+  const legacyKey = batch?.skipSaved && !options.audioTags && options.format !== "mp3" ? await outputKey(identity, true) : "";
+  return {item, options, filename, site, process, sourceKey, savedKey, outputGroup, renditionKey, legacyKey, sourceTabId: tab.id, pageUrl: mediaUrl(tab.url),
     private: !!tab.incognito, sessionOnly: !prefs.history || !!tab.incognito};
 }
 
-async function addItems(items, options, tab, perItem) {
+async function addItems(items, options, tab, perItem, batch) {
   const settings = await readSettings();
   const matches = new Map(), recipes = [];
   function pageText(selector) {
@@ -276,9 +294,9 @@ async function addItems(items, options, tab, perItem) {
   // Keep large pastes responsive while hashing every requested source.
   for (let i = 0; i < items.length; i += 64) {
     const group = items.slice(i, i + 64);
-    recipes.push(...await Promise.all(group.map(item => makeRecipe(item, perItem?.get(item.id) || options, settings, tab, pageText))));
+    recipes.push(...await Promise.all(group.map((item, n) => makeRecipe(item, (Array.isArray(perItem) ? perItem[i+n] : perItem?.get(item.id)) || options, settings, tab, pageText, batch))));
   }
-  return jobs.add(recipes);
+  return jobs.add(recipes, batch);
 }
 
 function manualItems(value, hint) {
@@ -303,8 +321,28 @@ async function fromPanel(message) {
   if (type === "LIST") return catalogFor(await readCatalog(tabId)).items;
   if (type === "RESCAN_TAB") {
     await rescan(tabId);
+    if (message.fresh) {
+      const tab = await pageContext(tabId), state = await readCatalog(tabId);
+      if (youtubeVideoId(tab.url)) await readYoutube({tab, frameId:0, documentId:state.documentId});
+    }
     await inOrder(catalogKey(tabId), async () => updateBadge(tabId, await readCatalog(tabId)));
     return true;
+  }
+  if (type === "REFRESH_ITEM") return getItem(tabId, itemId);
+  if (type === "MANIFEST_MEMBERS") return inOrder(catalogKey(tabId), async () => {
+    const state = await readCatalog(tabId);
+    const master = state.items.find(item => item.id === itemId && item.url === message.url && item.kind !== "file");
+    if (!master || !Array.isArray(message.children)) return;
+    const children = [...new Set(message.children.map(mediaUrl).filter(url => url && url !== master.url))].sort();
+    if (JSON.stringify(master.manifestChildren || []) === JSON.stringify(children)) return;
+    master.manifestChildren = children;
+    await storeCatalog(tabId, state);
+  });
+  if (type === "CHECK_LINK") {
+    const item = await getItem(tabId, itemId), tab = await pageContext(tabId);
+    const prefs = siteSettings(await readSettings(), hostOf(tab.url));
+    const selected = downloadSource(item, normalizeOptions(message.options, prefs));
+    return engine({action:"check", item:selected.item, options:{...selected.options, sessionOrigin:sessionFor(tab.url, selected.item.url, prefs.sessionMedia)}});
   }
   if (type === "PREVIEW_ART") return pageArtwork(tabId, itemId);
   if (type === "JOBS") return jobs.list();
@@ -317,6 +355,53 @@ async function fromPanel(message) {
     const tab = await pageContext(tabId);
     return addItems(items, message.options || {}, {incognito: tab.incognito});
   }
+  if (type === "PLAYLIST_ENTRIES") {
+    const links = await chrome.tabs.sendMessage(tabId, {type:"PLAYLIST_ENTRIES"}, {frameId:0}).catch(() => []);
+    if (Array.isArray(links) && links.length) return links.filter(e => youtubeVideoId(e.url));
+    return catalogFor(await readCatalog(tabId)).items.map(item => ({itemId:item.id, title:item.title || item.filename, url:item.url}));
+  }
+  if (type === "IMPORT_PLAYLIST") {
+    const tab = await pageContext(tabId), prefs = siteSettings(await readSettings(), hostOf(tab.url));
+    return importPlaylist(message.value, mediaRequest(sessionFor(tab.url, tab.url, prefs.sessionMedia)));
+  }
+  if (type === "QUEUE_PLAYLIST") {
+    if (!Array.isArray(message.entries) || !message.entries.length) throw new Error("Select at least one entry.");
+    const tab = await pageContext(tabId), prefs = siteSettings(await readSettings(), hostOf(tab.url));
+    const state = await readCatalog(tabId), catalog = catalogFor(state);
+    const fetchMedia = mediaRequest(sessionFor(tab.url, tab.url, prefs.sessionMedia));
+    const skipSaved = message.skipSaved !== false;
+    const previousGroups = new Set(skipSaved ? (await jobs.list()).filter(j => j.status === "complete" && !j.fileRemoved).map(j => j.outputGroup) : []);
+    const result = {queued:0, skipped:0, active:0, errors:[]};
+    for (let i = 0; i < message.entries.length; i += 4) {
+      const entries = message.entries.slice(i, i + 4);
+      const resolved = await Promise.allSettled(entries.map(async e => {
+        const existing = e.itemId ? catalog.byId.get(e.itemId) : catalog.byId.get("youtube/" + youtubeVideoId(e.url));
+        if (e.itemId || existing) return withCaptions(existing, state);
+        return playlistItem(e, fetchMedia);
+      }));
+      const items = [];
+      for (const [n, r] of resolved.entries()) {
+        if (r.status === "fulfilled") items.push(r.value);
+        else result.errors.push({index:i+n, message:r.reason.message});
+      }
+      if (items.length) {
+        const added = await addItems(items, {qualityHeight:message.height}, tab, null, {skipSaved, previousGroups});
+        result.queued += added.ids.length;
+        result.skipped += added.skipped || 0; result.active += added.active || 0;
+      }
+    }
+    return result;
+  }
+  if (type === "SAVE_CLIPS") {
+    if (!Array.isArray(message.clips) || !message.clips.length) throw new Error("Mark at least one highlight.");
+    const item = await getItem(tabId, itemId), tab = await pageContext(tabId);
+    const prefix = defaultTitle(item, tab.title).slice(0,90);
+    const options = message.clips.map(clip => {
+      if (!(Number.isFinite(clip.start) && clip.start >= 0 && Number.isFinite(clip.end) && clip.end > clip.start)) throw new Error("A highlight has an invalid time range.");
+      return {...message.options, intent:"download", start:clip.start, end:clip.end, name:prefix + " - " + String(clip.name || "Highlight").slice(0,110)};
+    });
+    return addItems(options.map(() => item), {}, tab, options);
+  }
   if (type === "BATCH") {
     const ids = Array.isArray(message.ids) ? [...new Set(message.ids)] : [];
     if (!ids.length) throw new Error("Select at least one source to download.");
@@ -325,8 +410,8 @@ async function fromPanel(message) {
     const {byId} = catalogFor(state);
     const items = [...new Set(ids.map(id => byId.get(id)))].map(item => withCaptions(item, state));
     const perItem = new Map();
-    for (const {id, choice, qualityLabel, format} of message.qualities || []) {
-      if (byId.has(id)) perItem.set(byId.get(id).id, {choice, qualityLabel, format});
+    for (const {id, ...options} of message.qualities || []) {
+      if (byId.has(id)) perItem.set(byId.get(id).id, options);
     }
     return addItems(items, {}, tab, perItem);
   }
@@ -397,6 +482,7 @@ chrome.storage.onChanged.addListener((changes, area) => {
   if (!privateContext) {
     if (changes.preferences.oldValue?.contextMenu !== changes.preferences.newValue?.contextMenu) contextMenu(changes.preferences.newValue?.contextMenu !== false);
     if (changes.preferences.newValue?.history === false) jobs.forgetHistory().catch(console.error);
+    else if (changes.preferences.oldValue?.restartStreams && !changes.preferences.newValue?.restartStreams) jobs.stopRecovery().catch(console.error);
   }
   void jobs.pump();
 });
@@ -410,4 +496,6 @@ chrome.commands.onCommand.addListener(async (command, tab) => {
     else await chrome.action.openPopup();
   } catch (error) { console.error(error); }
 });
+// The listener wakes the worker on a clean browser launch even with no restored media tab.
+chrome.runtime.onStartup?.addListener(() => {});
 jobs.recover().catch(console.error);

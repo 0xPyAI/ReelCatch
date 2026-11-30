@@ -33,12 +33,15 @@ function feedback(message, error = false) {
 }
 function fill(settings) {
   for (const [id,key] of Object.entries({format:"format",quality:"qualityHeight",parallel:"maxConcurrent",folder:"folder",template:"template",audio:"audioLanguage",subtitles:"subtitleLanguage",theme:"theme",sort:"sort","history-limit":"historyLimit","popup-width":"width","text-size":"textSize"})) $(id).value = settings[key];
+  $("restart-streams").checked = settings.restartStreams;
   $("embed").checked = settings.includeSubtitles; $("history").checked = settings.history; $("save-as").checked = settings.saveAs;
+  $("restart-streams").disabled = !settings.history;
   $("notifications").checked = settings.notifications; $("context-menu").checked = settings.contextMenu;
   document.documentElement.dataset.theme = settings.theme;
   $("rules").replaceChildren(); settings.rules.forEach(ruleRow);
 }
 fill(await readSettings());
+$("history").onchange = () => { $("restart-streams").disabled = !$("history").checked; };
 $("reset").onclick = () => { fill(normalizeSettings()); feedback("Defaults loaded. Save to apply them."); };
 $("import-prefs").onclick = () => $("prefs-file").click();
 $("prefs-file").onchange = async () => {
@@ -65,7 +68,7 @@ $("preferences").onsubmit = async event => {
     const rules = [...$("rules").children].map(row => Object.fromEntries([...row.querySelectorAll("[data-key]")].map(n => [n.dataset.key,n.type === "checkbox" ? n.checked : n.value])));
     const preferences = normalizeSettings({format:$("format").value, qualityHeight:$("quality").value, maxConcurrent:$("parallel").value,
       folder:$("folder").value, template:$("template").value, audioLanguage:$("audio").value, subtitleLanguage:$("subtitles").value,
-      includeSubtitles:$("embed").checked, history:$("history").checked, historyLimit:$("history-limit").value,
+      includeSubtitles:$("embed").checked, restartStreams:$("restart-streams").checked, history:$("history").checked, historyLimit:$("history-limit").value,
       notifications:$("notifications").checked, contextMenu:$("context-menu").checked, width:$("popup-width").value, textSize:$("text-size").value,
       saveAs:$("save-as").checked, theme:$("theme").value, sort:$("sort").value, rules});
     if (preferences.notifications && !await chrome.permissions.request({permissions:["notifications"]})) {

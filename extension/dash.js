@@ -118,7 +118,8 @@ async function readManifest(url, signal, fetchMedia) {
   if (!video.length && !audio.length) throw new Error('This DASH manifest has no supported MP4 media.');
   audio.sort((a, b) => Number(b.main) - Number(a.main) || a.setIndex - b.setIndex || b.bandwidth - a.bandwidth);
   video.sort((a, b) => b.height - a.height || b.bandwidth - a.bandwidth);
-  return { choices: video.length ? video : audio, audio, hasAudio: declared.has('audio'), duration, base: response.url };
+  return { choices: video.length ? video : audio, audio, hasAudio: declared.has('audio'), duration, base: response.url, xml,
+    revision:response.headers.get('etag') || response.headers.get('last-modified') || '' };
 }
 
 function seconds(value) {
@@ -138,16 +139,44 @@ function integer(value, label, min = 0) {
 }
 
 export async function inspectDash(url, signal, fetchMedia) {
-  const { choices, audio } = await readManifest(url, signal, fetchMedia);
+  const manifest = await readManifest(url, signal, fetchMedia);
+  const { choices, audio, duration } = manifest;
   const all = choices === audio ? choices : [...choices, ...audio];
-  return all.map(({ id, kind, width, height, bandwidth, codecs, language, label, main }) => {
+  return all.map(rep => {
+    const {id, kind, width, height, bandwidth, codecs, language, label, main} = rep;
+    let file;
+    if (!rep.nodes.some(node => Array.from(node.children).some(child => ['SegmentList','SegmentTemplate'].includes(child.localName)))) {
+      try { file = plan(rep, manifest).segments[0].url; } catch { /* A representation can be listed before its address is available. */ }
+    }
     const quality = kind === 'audio' ? 'Audio' : height > 0 ? height + 'p' : 'Video';
     const size = width && height ? width + ' × ' + height : '';
     const codec = codecs.split(/[.,]/)[0];
     const bitrate = bandwidth > 0 ? Math.round(bandwidth / 1000) + ' kb/s' : '';
     const track = kind === 'audio' ? label || (language !== 'und' && language) : '';
     return { id, label: [quality, track, size, codec, bitrate].filter(Boolean).join(' · '), width, height, bitrate: bandwidth,
-      audio: kind === 'audio', language, default:main };
+      audio: kind === 'audio', language, default:main, duration, ...(file ? {url:file} : {}),
+      outputBitrate: bandwidth + (kind === 'video' ? audio[0]?.bandwidth || 0 : 0) };
+  });
+}
+
+export async function resolveDashQuality(url, options, signal, fetchMedia) {
+  const {choices} = await readManifest(url, signal, fetchMedia);
+  return automaticChoice(choices, options.qualityHeight, languagePreferences(options.audioLanguage)).id;
+}
+
+export async function dashSamples(url, options, signal, fetchMedia) {
+  const manifest = await readManifest(url, signal, fetchMedia);
+  const preferences = languagePreferences(options.audioLanguage);
+  const track = options.choice && options.choice !== 'auto'
+    ? [...manifest.choices, ...manifest.audio].find(t => t.id === options.choice)
+    : automaticChoice(manifest.choices, options.qualityHeight, preferences);
+  if (!track) throw new Error('The selected DASH quality is no longer listed.');
+  const tracks = [track];
+  if (track.kind === 'video' && manifest.audio.length) tracks.push(preferredRepresentation(manifest.audio, preferences));
+  return tracks.flatMap(t => {
+    const segments = plan(t, manifest).segments;
+    return [segments.find(s => s.initialization), segments.find(s => !s.initialization)].filter(Boolean)
+      .map(s => ({url:s.url, offset:s.range?.start || 0}));
   });
 }
 
@@ -405,7 +434,7 @@ async function mux(output, tracks, duration, signal, onProgress) {
 }
 
 export async function saveDash(url, choiceId, writable, {
-  signal, onProgress = () => {}, onActivity, qualityHeight = 0, audioLanguage = '', waitIfPaused, fetchMedia,
+  signal, onProgress = () => {}, onActivity, qualityHeight = 0, audioLanguage = '', waitIfPaused, fetchMedia, checkpoint, onChoice,
 } = {}) {
   const manifest = await readManifest(url, signal, fetchMedia);
   const preferences = languagePreferences(audioLanguage);
@@ -413,6 +442,7 @@ export async function saveDash(url, choiceId, writable, {
     ? manifest.choices.find(track => track.id === choiceId) || manifest.audio.find(track => track.id === choiceId)
     : automaticChoice(manifest.choices, qualityHeight, preferences);
   if (!selected) throw new Error('That DASH quality is no longer available. Refresh the quality list.');
+  onChoice?.(selected.id);
   const selectedPlan = plan(selected, manifest);
   const root = await navigator.storage.getDirectory();
   const tempName = 'dash-input-' + crypto.randomUUID();
@@ -446,7 +476,8 @@ export async function saveDash(url, choiceId, writable, {
     await waitIfPaused();
     signal?.throwIfAborted();
   });
-  const transfer = {signal, pausePoint, fetchMedia, onTransfer: recordTransfer};
+  const fetchParts = checkpoint ? await checkpoint.wrap(fetchMedia, JSON.stringify([manifest.base, manifest.revision, manifest.xml])) : fetchMedia;
+  const transfer = {signal, pausePoint, fetchMedia:fetchParts, onTransfer: recordTransfer};
   function progress(value) {
     if (value >= reported + 0.002 || value === 1) {
       reported = value;

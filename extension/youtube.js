@@ -46,9 +46,9 @@ export function youtubeMediaSource(value) {
 }
 
 // Executed in the watch page. Read complete media URLs that its current player already publishes.
-export function publishedYoutubeMedia(expectedId) {
-  const player = document.querySelector("#movie_player");
-  const response = player?.getPlayerResponse?.() || window.ytInitialPlayerResponse;
+export function publishedYoutubeMedia(expectedId, supplied) {
+  const player = supplied ? null : document.querySelector("#movie_player");
+  const response = supplied || player?.getPlayerResponse?.() || window.ytInitialPlayerResponse;
   const video = response?.videoDetails, data = response?.streamingData;
   if (!video || video.videoId !== expectedId || !data || response.playabilityStatus?.status !== "OK" || player?.classList.contains("ad-showing")) return [];
   const items = [];
