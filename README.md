@@ -9,13 +9,13 @@ The release includes a Chromium ZIP and a Firefox XPI. To recreate the packages 
 ### Chromium desktop
 
 1. Open the extensions page in your browser and enable **Developer mode**. [brave://extensions/](brave://extensions/) · [chrome://extensions/](chrome://extensions/) · [edge://extensions/](edge://extensions/)
-2. Choose **Load unpacked** and select [C:\Users\aswathvanan\brave-video-downloader\extension](C:/Users/aswathvanan/brave-video-downloader/extension). To install from the ZIP on another computer, extract it first and select the folder containing the manifest. [C:\Users\aswathvanan\brave-video-downloader\dist\reelcatch-chromium-2.3.3.zip](C:/Users/aswathvanan/brave-video-downloader/dist/reelcatch-chromium-2.3.3.zip)
-3. To update an existing install, finish active transfers, click **Reload** on the ReelCatch card, then refresh the video page.
+2. Download and extract the Chromium ZIP. Choose **Load unpacked** and select the extracted folder that contains `manifest.json`. From a source checkout, select the `extension` folder. [https://github.com/0xPyAI/ReelCatch/releases/download/v2.3.3/reelcatch-chromium-2.3.3.zip](https://github.com/0xPyAI/ReelCatch/releases/download/v2.3.3/reelcatch-chromium-2.3.3.zip)
+3. To update an existing install, finish active transfers and extract the new build into the folder you originally loaded. Click **Reload** on the ReelCatch card, then refresh the video page.
 
 ### Firefox desktop
 
 1. Open [about:debugging#/runtime/this-firefox](about:debugging#/runtime/this-firefox) and choose **Load Temporary Add-on**.
-2. Select [C:\Users\aswathvanan\brave-video-downloader\dist\reelcatch-firefox-2.3.3.xpi](C:/Users/aswathvanan/brave-video-downloader/dist/reelcatch-firefox-2.3.3.xpi), then refresh the video page. Firefox removes a temporary installation on restart. Permanent installation in standard Firefox requires a Mozilla-signed XPI. [https://extensionworkshop.com/documentation/develop/temporary-installation-in-firefox/](https://extensionworkshop.com/documentation/develop/temporary-installation-in-firefox/)
+2. Download the Firefox XPI, select it in the file picker, then refresh the video page. Firefox removes a temporary installation on restart. Permanent installation in standard Firefox requires a Mozilla-signed XPI. [https://github.com/0xPyAI/ReelCatch/releases/download/v2.3.3/reelcatch-firefox-2.3.3.xpi](https://github.com/0xPyAI/ReelCatch/releases/download/v2.3.3/reelcatch-firefox-2.3.3.xpi) · [https://extensionworkshop.com/documentation/develop/temporary-installation-in-firefox/](https://extensionworkshop.com/documentation/develop/temporary-installation-in-firefox/)
 3. Use the toolbar popup or open ReelCatch in the Firefox sidebar. The Firefox build runs in regular windows only. Firefox shares extension background state across regular and private windows, so ReelCatch disables private-window access to keep media links and download history separate. [https://developer.mozilla.org/en-US/docs/Mozilla/Add-ons/WebExtensions/manifest.json/incognito](https://developer.mozilla.org/en-US/docs/Mozilla/Add-ons/WebExtensions/manifest.json/incognito)
 
 ## Work with media
@@ -58,11 +58,11 @@ ReelCatch 2.3.0 was tested on Windows with Brave 1.100, Chrome 158, Edge 158 and
 - History can retain filenames, status and a fingerprint of the chosen output. The browser maintains its own download history. Saved-file detection needs the matching history entry and a file the browser still lists as present.
 - Saving, converting and checkpointing large streams needs temporary local disk space. Keep the browser open during live recording. Interrupted output assembly starts again from available media parts when restart recovery is enabled.
 
-The comparison with Video DownloadHelper and the ranked feature suggestions are in [C:\Users\aswathvanan\brave-video-downloader\FEATURES.md](C:/Users/aswathvanan/brave-video-downloader/FEATURES.md).
+The feature comparison and ranked suggestions are in `FEATURES.md`. [https://github.com/0xPyAI/ReelCatch/blob/main/FEATURES.md](https://github.com/0xPyAI/ReelCatch/blob/main/FEATURES.md)
 
 ## Development
 
-The full-resolution ReelCatch logo is available as a 1254 × 1254 PNG. [C:\Users\aswathvanan\brave-video-downloader\artwork\reelcatch-logo.png](C:/Users/aswathvanan/brave-video-downloader/artwork/reelcatch-logo.png)
+The full-resolution ReelCatch logo is available as a 1254 × 1254 PNG. [https://github.com/0xPyAI/ReelCatch/blob/main/artwork/reelcatch-logo.png](https://github.com/0xPyAI/ReelCatch/blob/main/artwork/reelcatch-logo.png)
 
 <details>
 <summary>ImageGen prompt for the logo</summary>
@@ -80,4 +80,4 @@ npm test
 npm run build
 ~~~
 
-The pinned media toolkit and optional software encoders include source references and license notices in [C:\Users\aswathvanan\brave-video-downloader\extension\vendor](C:/Users/aswathvanan/brave-video-downloader/extension/vendor).
+The pinned media toolkit and software encoders include source references and license notices in the vendor directory. [https://github.com/0xPyAI/ReelCatch/tree/main/extension/vendor](https://github.com/0xPyAI/ReelCatch/tree/main/extension/vendor)
