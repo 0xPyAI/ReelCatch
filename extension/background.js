@@ -17,6 +17,7 @@ import {youtubeDownloadResolver} from "./youtube-downloads.js";
 import {instagramPostCode, publishedInstagramMedia} from "./instagram.js";
 import {pornhubVideoKey, publishedPornhubPlayer, pornhubItem} from "./pornhub.js";
 import {runPlayerCommand} from "./player-request.js";
+import {epornerWatchId, epornerPlaceholderId, epornerLinkSet, epornerRateMessage, epornerResolver, recoverEporner} from "./eporner.js";
 import {identifyPlayingMedia} from "./player-format.js";
 
 const api = extensionApi();
@@ -95,6 +96,7 @@ function declaredSources(values, previous = [], playerIds = false) {
     if (!format || sources.has(url)) continue;
     const id = (playerIds && entry.id) || priorIds.get(signedResource(url) || url) || crypto.randomUUID();
     sources.set(url, {id, url, kind:format.kind, ext:format.ext, audio:format.mediaType === "audio",
+      ...(playerIds && entry.codec ? {codec:entry.codec} : {}),
       width:Number(entry.width) > 0 ? Number(entry.width) : undefined, height:Number(entry.height) > 0 ? Number(entry.height) : undefined});
   }
   return [...sources.values()];
@@ -104,7 +106,8 @@ function addCandidate(state, data, frame) {
   const url = mediaUrl(data.url);
   if (!url) return false;
   let current = data.instagramId && state.items.find(item => item.instagramId === data.instagramId);
-  if (data.pornhubId) current = state.items.find(item => item.pornhubId === data.pornhubId && item.frame === frame);
+  const playerId = data.pornhubId || data.epornerId;
+  if (playerId) current = state.items.find(item => (data.pornhubId ? item.pornhubId : item.epornerId) === playerId && item.frame === frame);
   if (data.youtubeResolved) current = state.items.find(i => i.youtubeResolved && i.youtubeId === data.youtubeId);
   current ||= state.items.find(item => item.url === url && (!data.instagramId || !item.instagramId));
   if (!current) {
@@ -125,10 +128,18 @@ function addCandidate(state, data, frame) {
     }
   }
   if (item.url !== url) {
-    if (data.pornhubId) { delete item.bytes; delete item.filename; }
+    if (playerId) { delete item.bytes; delete item.filename; }
     item.url = url; delete item.manifestChildren; delete item.declaredSources; dirty = true;
   }
-  if (frame && item.frame !== frame && (!item.pornhubId || data.pornhubId)) { item.frame = frame; dirty = true; }
+  if (frame && item.frame !== frame && (!(item.pornhubId || item.epornerId) || playerId)) { item.frame = frame; dirty = true; }
+  if (data.epornerId) {
+    if (item.epornerId !== data.epornerId || JSON.stringify(item.epornerLoginHeights) !== JSON.stringify(data.epornerLoginHeights)) dirty = true;
+    item.epornerId = data.epornerId;
+    item.epornerLoginHeights = data.epornerLoginHeights;
+    if (item.epornerCheckedUntil !== data.epornerCheckedUntil || item.epornerLinks !== data.epornerLinks) dirty = true;
+    item.epornerCheckedUntil = data.epornerCheckedUntil;
+    item.epornerLinks = data.epornerLinks;
+  }
   if (data.pornhubId) {
     if (item.pornhubId !== data.pornhubId || item.hasMaster !== data.hasMaster) dirty = true;
     item.pornhubId = data.pornhubId;
@@ -143,11 +154,11 @@ function addCandidate(state, data, frame) {
       dirty = true;
     }
   }
-  if (Array.isArray(data.alternatives) && !item.instagramId && (!item.pornhubId || data.pornhubId)) {
-    const alternatives = declaredSources(data.alternatives, previousSources, !!data.pornhubId);
-    if ((alternatives.length > 1 || data.pornhubId) && alternatives.some(s => s.url === url)) {
+  if (Array.isArray(data.alternatives) && !item.instagramId && (!(item.pornhubId || item.epornerId) || playerId)) {
+    const alternatives = declaredSources(data.alternatives, previousSources, !!playerId);
+    if ((alternatives.length > 1 || playerId) && alternatives.some(s => s.url === url)) {
       if (JSON.stringify(alternatives) !== JSON.stringify(item.declaredSources)) { item.declaredSources = alternatives; dirty = true; }
-      if (data.pornhubId && previousSources) {
+      if (playerId && previousSources) {
         const retired = new Set(previousSources.map(s => s.url));
         for (const s of alternatives) retired.delete(s.url);
         state.items = state.items.filter(raw => raw === item || raw.frame !== frame || raw.declaredSources?.length || !retired.has(raw.url));
@@ -189,6 +200,7 @@ function record(id, items, source, pageCaptions, facts) {
     if (source.frameId === 0 && items.some(i => i.youtubeId && i.youtubeId !== youtubeVideoId(state.pageUrl))) return;
     if (source.frameId === 0 && items.some(i => i.instagramId) && instagramPostCode(source.url) !== instagramPostCode(state.pageUrl)) return;
     if (source.frameId === 0 && items.some(i => i.pornhubId && i.pornhubId !== pornhubVideoKey(state.pageUrl))) return;
+    if (source.frameId === 0 && items.some(i => i.epornerId && i.epornerId !== epornerWatchId(state.pageUrl))) return;
     if (source.timeStamp && state.since && source.timeStamp < state.since) return;
     if (source.frameId === 0 && source.documentId && state.documentId && source.documentId !== state.documentId) return;
     if ((source.frameId > 0 && source.documentId) || source.verifyDocument) {
@@ -410,6 +422,36 @@ function readPornhub(sender) {
   return run;
 }
 
+const findEporner = epornerResolver(fetch, Date.now, until => { void api.storage.session.set({epornerRetryAt:until}).catch(() => {}); });
+async function resolveEporner(key, links, fresh) {
+  const {epornerRetryAt} = await api.storage.session.get("epornerRetryAt");
+  if (epornerRetryAt > Date.now()) throw Error(epornerRateMessage(epornerRetryAt));
+  return findEporner(key, links, fresh);
+}
+async function readEporner(sender, message) {
+  const key = epornerWatchId(sender.url);
+  if (!key) return [];
+  const links = Array.isArray(message.links) ? message.links : [];
+  const catalog = await readCatalog(sender.tab.id);
+  const frame = sender.documentId || "frame-"+(sender.frameId || 0);
+  const prior = catalog.items.find(item => item.epornerId === key && item.frame === frame);
+  if (!catalog.epornerNotice && prior?.epornerCheckedUntil > Date.now() && prior.epornerLinks === epornerLinkSet(links)) {
+    return prior.declaredSources.map(r=>r.url);
+  }
+  const notice = value => sender.frameId === 0 && inOrder(catalogKey(sender.tab.id),async () => {
+    const state = await readCatalog(sender.tab.id);
+    if (epornerWatchId(state.pageUrl) !== key || (sender.documentId && state.documentId && sender.documentId !== state.documentId) || state.epornerNotice === value) return;
+    state.epornerNotice = value;
+    await storeCatalog(sender.tab.id,state);
+  });
+  let source;
+  try { source = await resolveEporner(key, links); }
+  catch (error) { await notice(error.message); return []; }
+  await record(sender.tab.id, [{...source,title:message.title,poster:message.poster}], {...sender,verifyDocument:true});
+  await notice(source.notice || "");
+  return source.alternatives.map(r=>r.url);
+}
+
 function withCaptions(item, state) {
   if (!item) throw new Error("This source has left the page. Scan again to find it.");
   if (!item.captions?.length && state.frameCaptions?.[item.frame]) return {...item, captions: state.frameCaptions[item.frame]};
@@ -470,6 +512,8 @@ async function release(id) {
 }
 const privateContext = api.extension?.inIncognitoContext === true;
 async function refreshRecipe(recipe, choice) {
+  const ep = epornerPlaceholderId(recipe.item.url) || recipe.item.epornerId;
+  if (ep) return recoverEporner(recipe, await resolveEporner(ep, [], !epornerPlaceholderId(recipe.item.url)));
   if (recipe.watch) {
     const {card} = await findWatchSource(recipe, AbortSignal.timeout(25000));
     return renewedRecipe(recipe, {items:[card], byId:new Map([[card.id,card]])}, choice);
@@ -614,6 +658,11 @@ async function prepareWatch(recipe, signal, batch, recordProgress) {
 }
 
 async function makeRecipe(card, input, settings, tab, pageText, batch) {
+  const placeholder = epornerPlaceholderId(card.url);
+  if (placeholder) {
+    const official = await resolveEporner(placeholder);
+    [card] = mediaCatalog([{...card,...official,declaredSources:official.alternatives}]).items;
+  }
   const site = hostOf(mediaUrl(tab.url)) || hostOf(card.url);
   const prefs = siteSettings(settings, site);
   const requested = normalizeOptions(input, prefs);
@@ -651,7 +700,8 @@ async function makeRecipe(card, input, settings, tab, pageText, batch) {
   }
   const renditionKey = resolved ? await outputKey([outputGroup, resolved]) : "";
   const legacyKey = batch?.skipSaved && !options.audioTags && options.format !== "mp3" ? await outputKey(identity, true) : "";
-  return {item, options, filename, site, process:true, copyOriginal:!process, cardId:card.id, routeId:route, sourceKey, savedKey, outputGroup, renditionKey, legacyKey, sourceTabId: tab.id, pageUrl: mediaUrl(tab.url),
+  const pageUrl = mediaUrl(tab.url) || (card.epornerId ? "https://www.eporner.com/video-"+card.epornerId+"/" : undefined);
+  return {item, options, filename, site, process:true, copyOriginal:!process, cardId:card.id, routeId:route, sourceKey, savedKey, outputGroup, renditionKey, legacyKey, sourceTabId: tab.id, pageUrl,
     private: !!tab.incognito, sessionOnly: !prefs.history || !!tab.incognito};
 }
 
@@ -860,6 +910,8 @@ api.runtime.onMessage.addListener((message, sender, respond) => {
   let work;
   if (message.type === "INSTAGRAM_MEDIA" && sender.tab) {
     work = readInstagram(sender, message);
+  } else if (message.type === "EPORNER_MEDIA" && sender.tab) {
+    work = readEporner(sender, message);
   } else if (message.type === "PORNHUB_MEDIA" && sender.tab) {
     work = readPornhub(sender);
   } else if (message.type === "YOUTUBE_MEDIA" && sender.tab) {

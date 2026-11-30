@@ -2,7 +2,7 @@
   "manifest_version": 3,
   "name": "ReelCatch Video Downloader",
   "short_name": "ReelCatch",
-  "version": "2.4.3",
+  "version": "2.4.4",
   "minimum_chrome_version": "127",
   "incognito": "split",
   "description": "Download videos, audio and captions, record a tab or window, recover expired links and check your saved files.",

@@ -21,7 +21,7 @@ export function mediaRequest(sessionOrigin = "", send = fetch) {
 
 // An inline MPD belongs to its post URL. Its track URLs still use the normal media fetch policy.
 export function itemRequest(item, sessionOrigin = "", send = fetch) {
-  let request = mediaRequest(sessionOrigin, send);
+  let request = mediaRequest(item?.epornerId ? "" : sessionOrigin, send);
   if (item?.pornhubPage) request = playerMediaRequest(item, request);
   if (item?.kind !== "dash" || !item.inlineDash) return request;
   return (input, init = {}) => {

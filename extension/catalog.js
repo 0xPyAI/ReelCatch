@@ -1,4 +1,5 @@
 import {youtubeInterfaceSound, youtubeMediaSource, youtubeVideoId} from "./youtube.js";
+import {epornerPlaceholderId, epornerRoute, epornerWatchId} from "./eporner.js";
 
 // X gives each encoding a different filename, but keeps the video ID in every CDN path.
 export function xMediaSource(value) {
@@ -56,7 +57,9 @@ export function mediaCatalog(rawItems, pageUrl, documentId) {
   const watchId = youtubeVideoId(pageUrl), assets = new Map(), watchManifests = new Set();
   // A confirmed player in a single-video watch document owns the page's download list.
   // Ad frames and the Open Graph embed URL otherwise appear as additional videos.
-  const watchPlayer = rawItems.find(i => i.pornhubId && (i.frame === "frame-0" || (documentId && i.frame === documentId)));
+  const watchPlayer = rawItems.find(i => (i.pornhubId || i.epornerId) && (i.frame === "frame-0" || (documentId && i.frame === documentId)));
+  const ep = epornerWatchId(pageUrl);
+  if (ep && !watchPlayer && rawItems.some(i => epornerPlaceholderId(i.url) === ep || epornerRoute(i.url,ep))) return {items:[],byId:new Map()};
   const parents = new Map(), playerParents = new Map();
   const relation = (item, url) => JSON.stringify([item.frame === "frame-0" ? documentId || item.frame : item.frame || "", url]);
   function associate(map, master, url) {

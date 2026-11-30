@@ -132,7 +132,8 @@ export function createQualityPicker(onChange, onMembers) {
     const videos = qualities.filter(q => !q.audio);
     const auto = qualities.length ? preferredVideoChoice(videos.length ? videos : qualities, prefs.qualityHeight) : inspected?.[0];
     const live = inspected?.some(q => q.live);
-    const entries = [{id:"auto", label:autoLabel}, ...qualities, ...audioExports].map(q => {
+    const locked = (item.epornerLoginHeights || []).map(h => ({id:"site-login/"+h,label:h+"p · Sign in on Eporner to download there",disabled:true}));
+    const entries = [{id:"auto", label:autoLabel}, ...qualities, ...locked, ...audioExports].map(q => {
       const choice = q.id === "auto" ? auto : q;
       const format = q.format || (q.id === "auto" && prefs.format);
       const bitrate = format === "mp3" ? (q.mp3Kbps || 192) * 1000

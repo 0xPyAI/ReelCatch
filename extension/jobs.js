@@ -1,9 +1,10 @@
 import {extensionApi, hasOffscreenDocument} from "./platform.js";
 import {outputKey} from "./output-key.js";
 import {discardParts, pruneParts} from "./checkpoint.js";
-import { readSettings } from "./preferences.js";
+import {normalizeOptions, readSettings, siteSettings} from "./preferences.js";
 import {removeCapture} from "./capture-store.js";
 import {youtubeVideoId} from "./youtube.js";
+import {epornerPlaceholderId, failedEpornerOriginal} from "./eporner.js";
 
 const busy = job => ["preparing", "saving"].includes(job.status);
 const pending = job => busy(job) || ["queued", "paused"].includes(job.status);
@@ -286,7 +287,7 @@ export function createJobs(engine, release, privateContext = false, hasProcessor
         await deliver(job.id, recipe.item.url, recipe);
       }
     } catch (error) {
-      if (recipe?.copyOriginal && !recipe.item.pornhubPage && !job.streamPaused && job.downloadId == null) return deliverOriginal(job.id, recipe);
+      if (recipe?.copyOriginal && !recipe.item.pornhubPage && !recipe.item.epornerId && !job.streamPaused && job.downloadId == null) return deliverOriginal(job.id, recipe);
       await fail(job.id, error);
     }
   }
@@ -421,7 +422,17 @@ export function createJobs(engine, release, privateContext = false, hasProcessor
     }
     if (action === "RETRY") {
       if (pending(job)) throw new Error("This download is already active.");
-      const recipe = await recipeFor(id);
+      let recipe = await recipeFor(id);
+      if (!recipe && refreshRecipe) {
+        const url = failedEpornerOriginal(job);
+        if (url) {
+          const options = normalizeOptions({format:"source",intent:"download",choice:"auto"}, siteSettings(await readSettings(),"www.eporner.com"));
+          const sourceKey = await outputKey([url,"original",options.qualityHeight]);
+          recipe = {item:{url,kind:"file",ext:"mp4",mediaType:"video"},options,sourceKey,filename:job.filename,
+            site:"www.eporner.com",pageUrl:"https://www.eporner.com/video-"+epornerPlaceholderId(url)+"/",
+            private:!!job.private,sessionOnly:!!job.sessionOnly,process:true,copyOriginal:true};
+        }
+      }
       if (!recipe) throw new Error("Reopen the source page to retry this download.");
       if (job.kind === "capture") {
         if (job.status !== "failed") throw new Error("This recording has already finished.");
@@ -435,6 +446,9 @@ export function createJobs(engine, release, privateContext = false, hasProcessor
       if (recipe.watch) {
         return add([{...recipe, item:{kind:"watch",url:recipe.pageUrl,title:recipe.watch.title}, sourceKey:recipe.playlistKey, savedKey:recipe.playlistKey,
           renditionKey:"", copyOriginal:false, watch:{...recipe.watch,skipSaved:false}}]);
+      }
+      if (job.status === "failed" && refreshRecipe && (recipe.item.epornerId || epornerPlaceholderId(recipe.item.url))) {
+        return add([await refreshRecipe(recipe)]);
       }
       return add([recipe]);
     }
@@ -487,7 +501,8 @@ export function createJobs(engine, release, privateContext = false, hasProcessor
       : Object.keys(await api.storage.session.get(jobs.map(j => key(j.id))));
     const sources = new Set(stored);
     await Promise.all(jobs.map(async j => {
-      j.canRetry = (j.kind !== "capture" || j.status === "failed") && !pending(j) && sources.has(key(j.id));
+      j.retryOriginal = !sources.has(key(j.id)) && !!failedEpornerOriginal(j);
+      j.canRetry = (j.kind !== "capture" || j.status === "failed") && !pending(j) && (sources.has(key(j.id)) || j.retryOriginal);
       j.hasSource = j.withPage && sources.has(key(j.id));
       if (j.status !== "saving" || j.downloadId == null) return;
       const [entry] = await api.downloads.search({id: j.downloadId});

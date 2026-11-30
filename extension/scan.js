@@ -8,6 +8,7 @@
 
   const instagram = /^(?:(?:www|m)\.)?instagram\.com$/i.test(location.hostname);
   const pornhub = /(^|\.)pornhub\.(com|org|net)$/i.test(location.hostname);
+  const eporner = /^(?:www\.)?eporner\.com$/i.test(location.hostname);
   const selector = ['video', 'audio', 'source', 'track', 'a[href]', 'meta[property^="og:video" i]', 'meta[property^="og:audio" i]',
     'meta[name^="og:video" i]', 'meta[name^="og:audio" i]', '[itemprop~="contentUrl" i]',
     'meta[name^="twitter:player:stream" i]', 'meta[property^="twitter:player:stream" i]',
@@ -24,6 +25,7 @@
   const timedMedia = new Map();
   let resourceSince = 0, instagramDirty = instagram, instagramLookup = false;
   let pornhubDirty = pornhub;
+  let epornerDirty = eporner;
   let timer;
   let lastScan;
   let lastPageCaptions = '[]';
@@ -386,6 +388,8 @@
     const items = Array.from(changes.values()).sort((a, b) => Number(a.player) - Number(b.player)).map(entry => entry.item);
     const readPornhub = pornhubDirty;
     pornhubDirty = false;
+    const readEporner = epornerDirty && /^\/(?:video-|embed\/|hd-porn\/)/.test(location.pathname);
+    epornerDirty = false;
     try {
       let instagramMessage;
       if (instagramDirty) {
@@ -416,6 +420,13 @@
         await api.runtime.sendMessage(message);
       }
       if (instagramMessage) await api.runtime.sendMessage(instagramMessage);
+      if (readEporner) {
+        const links = [...document.querySelectorAll('a[href*="/dload/"]')].map(a=>a.href);
+        const meta = name => document.querySelector('meta[property="'+name+'"]')?.content;
+        const response = await api.runtime.sendMessage({type:'EPORNER_MEDIA',links,title:meta('og:title') || document.title,
+          poster:meta('og:image') || document.querySelector('video[poster]')?.poster});
+        if (reportSources) for (const url of response?.data || []) changes.observed.add(url);
+      }
       if (readPornhub) {
         const response = await api.runtime.sendMessage({type:'PORNHUB_MEDIA'});
         if (reportSources) for (const url of response?.data || []) changes.observed.add(url);
@@ -444,6 +455,7 @@
     checkPage();
     seen.clear();
     instagramDirty = instagram;
+    epornerDirty = eporner;
     pornhubDirty = pornhub;
     instagramLookup = instagram;
     collectResources(performance.getEntriesByType('resource'));
@@ -527,6 +539,7 @@
     sawFragments = false;
     lastFacts = null;
     instagramDirty = instagram;
+    epornerDirty = eporner;
     pornhubDirty = pornhub;
     instagramLookup = instagram;
     lastPageCaptions = '[]';

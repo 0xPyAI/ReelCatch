@@ -174,6 +174,8 @@ function updateBatch() {
   $("save-selection").textContent = selected.size ? "Download selected (" + selected.size + ")" : "Download selected";
 }
 function renderMedia() {
+  $("eporner-notice").hidden = !pageState.epornerNotice;
+  $("eporner-notice").textContent = pageState.epornerNotice || "";
   const resolver = pageState.youtubeResolution;
   const showResolver = resolver && resolver.videoId === youtubeVideoId(tab?.url) && resolver.phase !== "ready" &&
     (resolver.phase !== "missing" || !list.some(item => item.youtubeId === resolver.videoId && item.hasMaster));
@@ -365,6 +367,7 @@ function jobCard(job) {
   row.pause.hidden = !(job.status === "saving" && job.downloadId != null || (fetching || activity?.phase === "copying") && job.intent !== "record");
   row.resume.hidden = job.status !== "paused";
   row.retry.hidden = !job.canRetry || !["failed","canceled"].includes(job.status);
+  row.retry.textContent = job.retryOriginal ? "Retry original MP4" : "Retry";
   row.actions.hidden = [...row.actions.children].every(b => b.hidden);
   return row.article;
 }

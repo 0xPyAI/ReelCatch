@@ -203,7 +203,7 @@ async function save(message, task, publish) {
   const {id, kind, url, choice, item, options} = message;
   const {signal} = task.controller;
   let writable, originalPlayback;
-  let selected = {}, expired = false, nativeFallback = !!message.copyOriginal && !item.pornhubPage;
+  let selected = {}, expired = false, nativeFallback = !!message.copyOriginal && !item.pornhubPage && !item.epornerId;
   const report = progressReporter(id, publish);
   try {
     const dir = kind === "capture" && !item.playback ? null : await storage;
