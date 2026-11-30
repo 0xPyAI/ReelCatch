@@ -2,6 +2,26 @@
 
 ReelCatch 2.4 is free for everyone. Every download, preview, recording, conversion and subtitle feature runs locally and is available without an account or subscription. There is no download allowance, cooldown or fixed batch size.
 
+## Screenshots
+
+| Detected media and quality choices | Video preview and highlights |
+| --- | --- |
+| <a href="artwork/screenshots/detected-media.png"><img src="artwork/screenshots/detected-media.png" width="350" alt="ReelCatch lists four sources with thumbnails and a quality selector beside each Download button."></a> | <a href="artwork/screenshots/preview-highlights.png"><img src="artwork/screenshots/preview-highlights.png" width="350" alt="The dark-theme player previews Sintel with a highlight marked from 0:27 to 0:31.40."></a> |
+
+<details>
+<summary>See playlist selection and download history</summary>
+
+| Playlist selection | Download history |
+| --- | --- |
+| <a href="artwork/screenshots/playlist-selection.png"><img src="artwork/screenshots/playlist-selection.png" width="350" alt="Three of four playlist entries are selected with a maximum video quality of 720p."></a> | <a href="artwork/screenshots/download-history.png"><img src="artwork/screenshots/download-history.png" width="350" alt="Searching for Sintel shows the saved MP3 soundtrack and 720p MP4 with their verified track details."></a> |
+
+</details>
+
+The film frames in these screenshots are licensed under Creative Commons Attribution 3.0. [https://creativecommons.org/licenses/by/3.0/](https://creativecommons.org/licenses/by/3.0/)
+
+- *Big Buck Bunny* © 2008 Blender Foundation. [https://www.bigbuckbunny.org/](https://www.bigbuckbunny.org/)
+- *Sintel* © Blender Foundation. [https://durian.blender.org/](https://durian.blender.org/)
+
 ## Install or update
 
 The published 2.3.3 packages are linked below. To build 2.4.1 from this checkout, run `npm ci` and `npm run build` in the project root. The resulting packages are `dist/reelcatch-chromium-2.4.1.zip` and `dist/reelcatch-firefox-2.4.1.xpi`.
