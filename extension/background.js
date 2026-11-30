@@ -8,16 +8,19 @@ import { mediaRequest, sessionFor } from "./media-request.js";
 import { availableQualities, downloadSource, mediaCatalog, signedResource, xMediaSource } from "./catalog.js";
 import {publishedYoutubeMedia, youtubeMediaSource, youtubeVideoId} from "./youtube.js";
 import {instagramPostCode, publishedInstagramMedia} from "./instagram.js";
+import {identifyPlayingMedia} from "./player-format.js";
 
 const api = extensionApi();
 const action = api.action ?? api.browserAction;
 const backgroundPage = Boolean(api.runtime.getManifest?.().background?.page);
 let pageEngine;
 const httpPages = ["http://*/*", "https://*/*"];
+const embeddedDocument = /^(?:about:(?:blank|srcdoc)(?:[?#]|$)|blob:https?:\/\/|data:text\/html(?:[;,]|$))/i;
 const panelUrl = api.runtime.getURL("panel.html");
 const workerUrl = api.runtime.getURL("offscreen.html");
 const queues = new Map();
 const upcomingMedia = new Map();
+const pendingFormats = new Map();
 let creatingDocument;
 
 function inOrder(key, operation) {
@@ -65,6 +68,19 @@ function captionSources(value) {
     format: String(t.format || "").slice(0, 24), default: t.default === true}));
 }
 
+function declaredSources(values, previous = []) {
+  const sources = new Map();
+  const priorIds = new Map(previous.map(s => [signedResource(s.url) || s.url, s.id]));
+  for (const entry of values) {
+    const url = mediaUrl(entry?.url), format = url && classifyMedia(url, entry.mime);
+    if (!format || sources.has(url)) continue;
+    const id = priorIds.get(signedResource(url) || url) || crypto.randomUUID();
+    sources.set(url, {id, url, kind:format.kind, ext:format.ext, audio:format.mediaType === "audio",
+      width:Number(entry.width) > 0 ? Number(entry.width) : undefined, height:Number(entry.height) > 0 ? Number(entry.height) : undefined});
+  }
+  return [...sources.values()];
+}
+
 function addCandidate(state, data, frame) {
   const url = mediaUrl(data.url);
   if (!url) return false;
@@ -78,7 +94,8 @@ function addCandidate(state, data, frame) {
   if (!current && !format) return false;
   const item = current || {id: data.instagramId || crypto.randomUUID(), url, ...format};
   let dirty = !current;
-  if (item.url !== url) { item.url = url; delete item.manifestChildren; dirty = true; }
+  const previousSources = item.declaredSources;
+  if (item.url !== url) { item.url = url; delete item.manifestChildren; delete item.declaredSources; dirty = true; }
   if (frame && item.frame !== frame) { item.frame = frame; dirty = true; }
   if (data.instagramId) {
     for (const key of ["instagramId","hasMaster","inlineDash","renditions","manifestChildren"]) {
@@ -86,6 +103,12 @@ function addCandidate(state, data, frame) {
       if (data[key] === undefined) delete item[key]; else item[key] = data[key];
       dirty = true;
     }
+  }
+  if (Array.isArray(data.alternatives) && !item.instagramId) {
+    const alternatives = declaredSources(data.alternatives, previousSources);
+    if (alternatives.length > 1 && alternatives.some(s => s.url === url)) {
+      if (JSON.stringify(alternatives) !== JSON.stringify(item.declaredSources)) { item.declaredSources = alternatives; dirty = true; }
+    } else if (item.declaredSources) { delete item.declaredSources; dirty = true; }
   }
   const poster = mediaUrl(data.poster);
   if (poster && poster !== item.poster) { item.poster = poster; dirty = true; }
@@ -97,7 +120,7 @@ function addCandidate(state, data, frame) {
     // Response MIME and filenames carry more information than a URL suffix.
     ...(data.kind ? format : {}), title: data.title, filename: data.filename,
     bytes: data.bytes, width: data.width, height: data.height, duration: data.duration,
-    youtubeId:data.youtubeId, bitrate:data.bitrate, language:data.language
+    youtubeId:data.youtubeId, youtubeFrameId:data.youtubeFrameId, bitrate:data.bitrate, language:data.language
   };
   for (const [key, val] of Object.entries(properties)) {
     const value = typeof val === "string" ? val.trim().slice(0, 240) : val;
@@ -118,13 +141,21 @@ function record(id, items, source, pageCaptions) {
       state.pageUrl ||= mediaUrl(source.tab.url || source.url);
       state.documentId ||= source.documentId;
     }
-    if (items.some(i => i.youtubeId && i.youtubeId !== youtubeVideoId(state.pageUrl))) return;
+    if (source.frameId === 0 && items.some(i => i.youtubeId && i.youtubeId !== youtubeVideoId(state.pageUrl))) return;
     if (source.frameId === 0 && items.some(i => i.instagramId) && instagramPostCode(source.url) !== instagramPostCode(state.pageUrl)) return;
     if (source.timeStamp && state.since && source.timeStamp < state.since) return;
     if (source.frameId === 0 && source.documentId && state.documentId && source.documentId !== state.documentId) return;
-    if (source.frameId > 0 && source.documentId) {
+    if ((source.frameId > 0 && source.documentId) || source.verifyDocument) {
       const frame = await api.webNavigation.getFrame({tabId: id, frameId: source.frameId}).catch(() => null);
-      if (!frame || frame.documentId !== source.documentId || (frame.documentLifecycle && frame.documentLifecycle !== "active")) return;
+      if (frame) {
+        if ((source.documentId && frame.documentId !== source.documentId) || (!source.documentId && frame.url !== source.url) ||
+            (frame.documentLifecycle && frame.documentLifecycle !== "active")) return;
+      } else {
+        // Chromium can deliver a blob frame's content script while omitting the frame from webNavigation.
+        if (!source.tab || !source.documentId || !embeddedDocument.test(source.url)) return;
+        const reply = await api.tabs.sendMessage(id, {type:"SCANNER_DOCUMENT"}, {documentId:source.documentId}).catch(() => null);
+        if (!reply?.active) return;
+      }
     }
     let changed = false;
     const frame = source.documentId || ("frame-" + (source.frameId || 0));
@@ -136,11 +167,31 @@ function record(id, items, source, pageCaptions) {
         changed = true;
       }
     }
+    const unknown = [];
     for (const item of items) {
       if (item && addCandidate(state, item, frame)) changed = true;
+      else if (item?.playingType && !state.items.some(source => source.url === item.url)) unknown.push(item);
     }
     if (changed) await storeCatalog(id, state);
+    return unknown;
   });
+}
+
+async function discover(sender, items, captions) {
+  const tabId = sender.tab.id, source = {...sender,timeStamp:Date.now()};
+  const unknown = await record(tabId, items, source, captions);
+  if (!unknown?.length) return;
+  await Promise.all(unknown.map(async item => {
+    const key = JSON.stringify([tabId,sender.documentId || sender.frameId,item.url,item.playingType]);
+    let pending = pendingFormats.get(key);
+    if (!pending) {
+      pending = identifyPlayingMedia(item.url, item.playingType, AbortSignal.timeout(4500)).catch(() => null);
+      pendingFormats.set(key, pending);
+      pending.finally(() => pendingFormats.delete(key));
+    }
+    const format = await pending;
+    if (format) await record(tabId, [{...item,...format}], {...source,verifyDocument:true});
+  }));
 }
 
 function navigate(details, sameDocument) {
@@ -176,22 +227,32 @@ api.webRequest.onHeadersReceived.addListener(details => {
 }, {urls: httpPages}, ["responseHeaders"]);
 
 async function rescan(id) {
-  try {
-    await api.tabs.sendMessage(id, {type: "RESCAN"});
-  } catch {
-    // A tab may predate installation, so it has no registered scanner yet.
-    const target = {tabId: id, allFrames: true};
-    await api.scripting.executeScript({target, files: ["youtube-page.js","scan.js"]});
+  const frames = await api.webNavigation.getAllFrames({tabId:id}).catch(() => []);
+  const message = {type:"RESCAN",token:crypto.randomUUID()};
+  async function scan(address) {
+    const reply = await api.tabs.sendMessage(id, message, address);
+    if (!reply?.ok) throw new Error("The frame could not finish scanning.");
   }
+  const webFrames = (frames || []).filter(f => mediaUrl(f.url) || (f.parentFrameId >= 0 && embeddedDocument.test(f.url)));
+  const visits = webFrames.map(async frame => {
+    const address = frame.documentId ? {documentId:frame.documentId} : {frameId:frame.frameId};
+    try { await scan(address); return; } catch { /* This frame may predate installation. */ }
+    const target = frame.documentId ? {tabId:id,documentIds:[frame.documentId]} : {tabId:id,frameIds:[frame.frameId]};
+    await api.scripting.executeScript({target, files:["youtube-page.js","scan.js"]});
+    await scan(address);
+  });
+  // The broadcast also reaches already-injected frames absent from getAllFrames().
+  const results = await Promise.allSettled([scan(), ...visits]);
+  if (!results.some(r => r.status === "fulfilled")) throw new Error("Open a video on a web page and scan again.");
 }
 
 async function readYoutube(sender) {
-  const expected = youtubeVideoId(sender.tab.url || sender.url);
-  if (!expected || sender.frameId !== 0) return;
-  const target = sender.documentId ? {tabId:sender.tab.id,documentIds:[sender.documentId]} : {tabId:sender.tab.id,frameIds:[0]};
+  const expected = youtubeVideoId(sender.url || (sender.frameId === 0 && sender.tab.url));
+  if (!expected) return;
+  const target = sender.documentId ? {tabId:sender.tab.id,documentIds:[sender.documentId]} : {tabId:sender.tab.id,frameIds:[sender.frameId ?? 0]};
   const [page] = await api.scripting.executeScript({target,world:"MAIN",func:publishedYoutubeMedia,args:[expected]});
   const items = (page?.result || []).filter(item => youtubeMediaSource(item.url)?.asset)
-    .map(item => ({...item,youtubeId:expected}));
+    .map(item => ({...item,youtubeId:expected,youtubeFrameId:sender.frameId}));
   if (items.length) await record(sender.tab.id, items, sender);
 }
 
@@ -200,11 +261,16 @@ async function readInstagram(sender, message) {
   if (!source) return;
   const origin = new URL(source).origin;
   if (!/^https:\/\/(?:(?:www|m)\.)?instagram\.com$/.test(origin)) return;
-  const link = mediaUrl(message.permalink);
-  const code = instagramPostCode(source) || (link && new URL(link).origin === origin && instagramPostCode(link));
-  if (!code) return;
+  const current = instagramPostCode(source);
+  const codesFor = links => [...new Set((Array.isArray(links) ? links : []).map(link => {
+    const url = mediaUrl(link);
+    return url && new URL(url).origin === origin && instagramPostCode(url);
+  }).filter(Boolean))];
+  const codes = current ? [current] : codesFor(message.permalinks);
+  if (!codes.length) return;
+  const lookup = message.lookup === true ? (current ? [current] : codesFor(message.videoLinks)) : [];
   const target = sender.documentId ? {tabId:sender.tab.id, documentIds:[sender.documentId]} : {tabId:sender.tab.id, frameIds:[sender.frameId ?? 0]};
-  const [page] = await api.scripting.executeScript({target, func:publishedInstagramMedia, args:[code, message.lookup === true]});
+  const [page] = await api.scripting.executeScript({target, func:publishedInstagramMedia, args:[codes, lookup]});
   if (page?.result?.length) await record(sender.tab.id, page.result, sender);
 }
 
@@ -474,10 +540,11 @@ api.runtime.onMessage.addListener((message, sender, respond) => {
     work = readInstagram(sender, message);
   } else if (message.type === "YOUTUBE_MEDIA" && sender.tab) {
     work = readYoutube(sender);
-  } else if (message.type === "DISCOVER" && sender.tab && mediaUrl(sender.url) && Array.isArray(message.items)) {
-    const items = message.items.filter(item => item && typeof item === "object").map(({url, mime, title, width, height, duration, captions, poster}) =>
-      ({url, mime, title, width, height, duration, captions, poster}));
-    work = record(sender.tab.id, items, sender, message.pageCaptions);
+  } else if (message.type === "DISCOVER" && sender.tab && Array.isArray(message.items) && (mediaUrl(sender.url) ||
+      (sender.frameId > 0 && embeddedDocument.test(sender.url) && mediaUrl(sender.tab.url)))) {
+    const items = message.items.filter(item => item && typeof item === "object").map(({url, mime, title, width, height, duration, captions, poster, alternatives, playingType}) =>
+      ({url, mime, title, width, height, duration, captions, poster, alternatives, playingType}));
+    work = discover(sender, items, message.pageCaptions);
   } else if (sender.url === workerUrl && ["STREAM_PROGRESS","STREAM_READY","STREAM_ERROR"].includes(message.type)) {
     work = jobs.fromEngine(message);
   } else if (sender.url === panelUrl || sender.url === panelUrl + "?view=side") {

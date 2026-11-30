@@ -40,6 +40,7 @@ function extensionOf(name) {
 
 function isFragment(url, name) {
   if (/\.(?:m4s|m4f|cmfa|cmfv|cmft|ts|m2ts|ism[av]|frag|key)$/i.test(name)) return true;
+  if (name === 'segment.mp4' && /(?:^|\.)vimeocdn\.com$/i.test(url.hostname) && url.searchParams.has('sid')) return true;
   if (/^(?:init(?:ialization)?(?:[-_.].*)?|(?:chunk|segment|frag(?:ment)?)[-_]?(?:\d+|(?:stream|audio|video|v|a)\d*[-_]\d+)(?:[-_.].*)?)\.(?:mp4|webm|m4[av]|aac)$/i.test(name)) return true;
   return /^(?:bytes=)?\d+-\d*$/i.test(url.searchParams.get('range') || '') ||
     (url.searchParams.has('bytestart') && url.searchParams.has('byteend'));
@@ -53,12 +54,21 @@ function format(ext) {
   return null;
 }
 
+function downloadQueryName(url, basename) {
+  if (!url.search || !/^(?:download|file|media|stream|attachment|get)(?:\.[\w-]+)?$/i.test(basename)) return '';
+  return ['filename', 'file', 'download'].map(key => url.searchParams.get(key))
+    .find(n => n && !/[:/\\]/.test(n) && format(extensionOf(n))) || '';
+}
+
 function identify(url, mime, filename = '') {
   if (xMediaSource(url)?.fragment || youtubeMediaSource(url)?.fragment || youtubeInterfaceSound(url)) return null;
   const basename = decoded(url.pathname.split('/').pop());
   if (isFragment(url, basename) || (filename && isFragment(url, filename))) return null;
   const type = typeof mime === 'string' ? mime.split(';', 1)[0].trim().toLowerCase() : '';
-  const ext = extensionOf(filename) || extensionOf(basename);
+  // Download handlers often put the actual filename in a query parameter.
+  const queryName = downloadQueryName(url, basename);
+  if (queryName && isFragment(url, queryName)) return null;
+  const ext = extensionOf(filename) || (queryName && extensionOf(queryName)) || extensionOf(basename);
   if (hlsMimes.has(type)) return format('m3u8');
   if (type === 'application/dash+xml') return format('mpd');
   const fromType = mediaMimes.get(type);
@@ -129,7 +139,7 @@ export function fromResponse(details) {
   const media = identify(url, headers.get('content-type'), suppliedName);
   if (!media) return null;
   const basename = decoded(url.pathname.split('/').pop());
-  const name = suppliedName || (format(extensionOf(basename)) ? basename : '');
+  const name = suppliedName || (format(extensionOf(basename)) ? basename : downloadQueryName(url, basename));
   const bytes = media.kind === 'file' ? byteCount(headers, statusCode) : undefined;
   const result = { url: url.href, ...media };
   if (name) result.filename = safeFilename(name, media.ext);

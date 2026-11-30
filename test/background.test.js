@@ -46,6 +46,22 @@ test("main-frame response metadata and early transfer updates survive worker eve
     assert.equal(discovery.ok, true);
     assert.ok((await session.get("media:7"))["media:7"].items.some(item => item.url === embedded));
 
+    // Chromium can omit a live blob document from webNavigation. Its content script
+    // verifies the exact document before its media can enter the tab's catalog.
+    chrome.webNavigation.getFrame = async () => null;
+    chrome.tabs.sendMessage = async (tabId, message, address) => {
+      assert.equal(tabId,7);
+      assert.equal(message.type,"SCANNER_DOCUMENT");
+      return {active:address.documentId === "active-blob"};
+    };
+    for (const id of ["active-blob","old-blob"]) {
+      const file = "https://example.test/"+id+".mp4";
+      const result = await new Promise(done => events.message({type:"DISCOVER",items:[{url:file}]},
+        {id:chrome.runtime.id,tab:{id:7,url},frameId:5,documentId:id,url:"blob:https://example.test/record"}, done));
+      assert.equal(result.ok,true);
+      assert.equal((await session.get("media:7"))["media:7"].items.some(i => i.url === file),id === "active-blob");
+    }
+
     await local.set({jobs: [{id: "queued", kind: "hls", status: "preparing", progress: 0}]});
     const activity = {phase: "fetching", completed: 0, total: 1004, bytes: 24000};
     const reply = await new Promise(resolve => events.message(

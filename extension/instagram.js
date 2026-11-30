@@ -6,11 +6,11 @@ export function instagramPostCode(value) {
 }
 
 // Injected into the isolated content-script world to read media published for this post.
-export async function publishedInstagramMedia(code, readPermalink = false) {
-  const page = "https://www.instagram.com/p/" + code + "/";
-  const found = new Map();
-  const protectedSlides = new Set();
-  let matched = false;
+export async function publishedInstagramMedia(codes, readPermalink = false) {
+  const posts = new Map();
+  for (const code of typeof codes === "string" ? [codes] : codes) {
+    if (/^[\w-]{5,64}$/.test(code)) posts.set(code, {code, found:new Map(), protectedSlides:new Set()});
+  }
   function cdn(value) {
     if (typeof value !== "string" || value.length > 8192) return "";
     try {
@@ -21,12 +21,13 @@ export async function publishedInstagramMedia(code, readPermalink = false) {
     } catch { /* The publisher can omit a URL. */ }
     return "";
   }
-  function collect(row, parent, index, carousel) {
+  function collect(post, row, parent, index, carousel) {
+    const {code, found, protectedSlides} = post;
     if (!row || protectedSlides.has(index)) return;
-    if (row.is_video === false || row.media_type === 1) { matched = true; return; }
+    if (row.is_video === false || row.media_type === 1) { post.matched = true; return; }
     const xml = row.video_dash_manifest || row.dash_info?.video_dash_manifest;
     if (row.is_drm_protected || row.has_drm || (typeof xml === "string" && /<(?:[\w.-]+:)?ContentProtection(?:\s|\/?>)/i.test(xml))) {
-      matched = true;
+      post.matched = true;
       protectedSlides.add(index);
       found.delete(index);
       return;
@@ -66,7 +67,7 @@ export async function publishedInstagramMedia(code, readPermalink = false) {
     const label = typeof caption === "string" && Array.from(caption.trim().split(/\r?\n/,1)[0]).slice(0,72).join("").trimEnd();
     const suffix = carousel ? " (" + (index + 1) + ")" : "";
     const title = label ? label + suffix : earlier?.title || "Instagram " + code + suffix;
-    const postUrl = page + (carousel ? "?img_index=" + (index + 1) : "");
+    const postUrl = "https://www.instagram.com/p/" + code + "/" + (carousel ? "?img_index=" + (index + 1) : "");
     const item = {instagramId:"instagram/" + code + "/" + (index + 1), url:inlineDash ? postUrl : renditions[0].url,
       kind:inlineDash ? "dash" : "file", ext:inlineDash ? "mpd" : "mp4", mediaType:inlineDash ? "stream" : "video",
       title, poster:cdn(poster) || earlier?.poster || "", duration:Number(row.video_duration) || earlier?.duration, hasMaster:!!inlineDash,
@@ -74,32 +75,38 @@ export async function publishedInstagramMedia(code, readPermalink = false) {
       inlineDash, renditions, manifestChildren:[...children]};
     found.set(index, item);
   }
-  function scanScript(script) {
+  function scanScript(script, onlyCode) {
     const raw = script.textContent;
-    if (!raw || raw.length > 4 * 1024 * 1024 || !raw.includes(code) || !/"(?:video_versions|video_dash_manifest|video_url)"/.test(raw)) return;
+    if (!raw || raw.length > 4 * 1024 * 1024 || (onlyCode && !raw.includes(onlyCode)) ||
+        !/"(?:video_versions|video_dash_manifest|video_url|media_type|is_video)"/.test(raw)) return;
     let root;
     try { root = JSON.parse(raw); } catch { return; }
     const pending = [root];
     while (pending.length) {
       const node = pending.pop();
       if (!node || typeof node !== "object") continue;
-      if (node.code === code || node.shortcode === code) {
+      const post = posts.get(node.code) || posts.get(node.shortcode);
+      if (post && (!onlyCode || post.code === onlyCode)) {
         const slides = node.carousel_media || node.edge_sidecar_to_children?.edges?.map(edge => edge?.node);
-        if (Array.isArray(slides)) slides.forEach((row, i) => collect(row, node, i, true));
-        else collect(node, node, 0, false);
+        if (Array.isArray(slides)) slides.forEach((row, i) => collect(post, row, node, i, true));
+        else collect(post, node, 0, false);
       }
       for (const child of Object.values(node)) if (child && typeof child === "object") pending.push(child);
     }
   }
   const selector = 'script[type="application/json"]';
-  for (const script of document.querySelectorAll(selector)) scanScript(script);
+  for (const script of document.querySelectorAll(selector)) scanScript(script, posts.size === 1 ? posts.keys().next().value : undefined);
+  const items = [...posts.values()].flatMap(post => [...post.found.values()]);
   // In-app navigation can load the player without inserting the post's JSON scripts.
   // On rescan, read the same public permalink once. Keep the HTML inert and the request anonymous.
-  if (!found.size && !matched && readPermalink) {
+  const lookup = readPermalink === true ? [...posts.keys()] : readPermalink || [];
+  const missing = lookup.filter(code => posts.has(code) && !posts.get(code).found.size && !posts.get(code).matched);
+  if (missing.length) {
     const cacheKey = Symbol.for("reelcatch.instagramPermalink");
-    const recent = globalThis[cacheKey];
-    if (recent?.code === code && Date.now() - recent.time < 30000) return recent.result;
-    async function publicPost() {
+    if (!(globalThis[cacheKey] instanceof Map)) globalThis[cacheKey] = new Map();
+    const cache = globalThis[cacheKey];
+    for (const [code, entry] of cache) if (Date.now() - entry.time >= 30000) cache.delete(code);
+    async function publicPost(code) {
       const res = await fetch(new URL("/p/" + code + "/", location.origin).href,
         {credentials:"omit", referrerPolicy:"no-referrer", redirect:"error", signal:AbortSignal.timeout(8000)});
       const limit = 4 * 1024 * 1024;
@@ -119,12 +126,16 @@ export async function publishedInstagramMedia(code, readPermalink = false) {
       } finally { await reader.cancel().catch(() => {}); reader.releaseLock(); }
       const template = document.createElement("template");
       template.innerHTML = await new Blob(parts).text();
-      for (const script of template.content.querySelectorAll(selector)) scanScript(script);
-      return [...found.values()];
+      for (const script of template.content.querySelectorAll(selector)) scanScript(script, code);
+      return [...posts.get(code).found.values()];
     }
-    const result = publicPost().catch(() => []);
-    globalThis[cacheKey] = {code, time:Date.now(), result};
-    return result;
+    const queue = missing.values();
+    await Promise.all(Array.from({length:Math.min(3, missing.length)}, async () => {
+      for (const code of queue) {
+        if (!cache.has(code)) cache.set(code, {time:Date.now(), result:publicPost(code).catch(() => [])});
+        items.push(...await cache.get(code).result);
+      }
+    }));
   }
-  return [...found.values()];
+  return items;
 }

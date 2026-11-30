@@ -100,7 +100,7 @@ export function createQualityPicker(onChange, onMembers) {
       result => {
         if (request.signal.aborted) return;
         inspected = result;
-        if (item.kind !== "file" && !item.renditions && onMembers) {
+        if (item.kind !== "file" && (!item.renditions || item.declaredSources) && onMembers) {
           const children = result.map(q => q.url).filter(url => url && url !== item.url);
           onMembers(item, [...new Set(children)]);
         }

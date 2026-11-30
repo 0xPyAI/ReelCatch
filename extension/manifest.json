@@ -2,7 +2,7 @@
   "manifest_version": 3,
   "name": "ReelCatch Video Downloader",
   "short_name": "ReelCatch",
-  "version": "2.3.2",
+  "version": "2.3.3",
   "minimum_chrome_version": "127",
   "incognito": "split",
   "description": "Download videos, audio and captions, record live HLS, and queue media for offline viewing.",
@@ -28,10 +28,14 @@
     "matches": ["http://*/*", "https://*/*"],
     "js": ["scan.js"],
     "all_frames": true,
+    "match_about_blank": true,
+    "match_origin_as_fallback": true,
     "run_at": "document_idle"
   }, {
-    "matches": ["https://www.youtube.com/*", "https://youtube.com/*", "https://m.youtube.com/*", "https://music.youtube.com/*"],
+    "matches": ["https://www.youtube.com/*", "https://youtube.com/*", "https://m.youtube.com/*", "https://music.youtube.com/*",
+      "https://www.youtube-nocookie.com/embed/*", "https://youtube-nocookie.com/embed/*"],
     "js": ["youtube-page.js"],
+    "all_frames": true,
     "run_at": "document_idle"
   }],
   "commands": {

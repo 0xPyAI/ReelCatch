@@ -54,16 +54,21 @@ function sourceFormat(source) {
 export function mediaCatalog(rawItems, pageUrl, documentId) {
   const groups = new Map();
   const watchId = youtubeVideoId(pageUrl), assets = new Map(), watchManifests = new Set();
-  const parents = new Map();
+  const parents = new Map(), playerParents = new Map();
   const relation = (item, url) => JSON.stringify([item.frame === "frame-0" ? documentId || item.frame : item.frame || "", url]);
-  for (const master of rawItems) for (const url of master.manifestChildren || []) {
+  function associate(map, master, url) {
     const key = relation(master, url);
-    parents.set(key, parents.has(key) && parents.get(key) !== master ? null : master);
+    map.set(key, map.has(key) && map.get(key) !== master ? null : master);
+  }
+  for (const master of rawItems) {
+    for (const url of master.manifestChildren || []) associate(parents, master, url);
+    for (const s of master.declaredSources || []) associate(playerParents, master, s.url);
   }
   const sources = rawItems.map(item => ({item,yt:youtubeMediaSource(item.url)}));
   for (const {item,yt} of sources) {
     if (!yt?.asset) continue;
-    if (item.youtubeId || yt.publicId) assets.set(yt.asset, item.youtubeId || yt.publicId);
+    if (item.youtubeId) assets.set(yt.asset, item.youtubeId);
+    else if (yt.publicId && !assets.has(yt.asset)) assets.set(yt.asset, yt.publicId);
     if (watchId && (item.frame === "frame-0" || (documentId && item.frame === documentId))
         && yt.kind !== "file" && ["youtube","yt_live_broadcast"].includes(yt.service)) watchManifests.add(yt.asset);
   }
@@ -77,8 +82,10 @@ export function mediaCatalog(rawItems, pageUrl, documentId) {
     if (youtubeInterfaceSound(item.url)) continue;
     const source = yt || xMediaSource(item.url);
     if (source?.fragment) continue;
-    const youtubeId = yt && (yt.publicId || assets.get(yt.asset));
-    const parent = !item.manifestChildren?.length && parents.get(relation(item, item.url));
+    const youtubeId = yt && (item.youtubeId || assets.get(yt.asset) || yt.publicId);
+    const manifest = !item.manifestChildren?.length && parents.get(relation(item, item.url));
+    const owner = manifest || item;
+    const parent = (!owner.declaredSources?.length && playerParents.get(relation(owner, owner.url))) || manifest;
     const id = yt ? "youtube/" + (youtubeId || yt.asset) : source?.id || parent?.id || item.id || item.url;
     if (!groups.has(id)) groups.set(id, []);
     groups.get(id).push({item, ...source, youtubeId, width:source?.width || item.width, height:source?.height || item.height,
@@ -87,7 +94,12 @@ export function mediaCatalog(rawItems, pageUrl, documentId) {
   const items = [], byId = new Map();
   for (const [id, members] of groups) {
     let card = members.find(m => m.item.id === id)?.item || members[0].item;
-    if (card.manifestChildren?.length) {
+    if (card.declaredSources?.length) {
+      const hasMaster = card.kind !== "file";
+      const renditions = card.declaredSources.filter(s => !hasMaster || s.url !== card.url).slice().sort(sourceOrder);
+      card = {...card, hasMaster, renditions};
+    }
+    if (card.manifestChildren?.length || card.declaredSources?.length) {
       card = {...card};
       for (const key of ["poster","title","duration"]) card[key] ||= members.find(m => m.item[key])?.item[key];
     }
@@ -103,7 +115,9 @@ export function mediaCatalog(rawItems, pageUrl, documentId) {
       card = {...primary.item, ...sourceFormat(primary), id, hasMaster:!!primary.master, renditions};
       if (primary.asset) {
         card.youtubeId = primary.youtubeId;
+        const embedded = members.find(m => m.item.youtubeId === primary.youtubeId && m.item.youtubeFrameId > 0);
         if (watchId && watchId === primary.youtubeId) card.pagePreviewId = watchId;
+        else if (embedded) { card.pagePreviewId = primary.youtubeId; card.pagePreviewFrameId = embedded.item.youtubeFrameId; }
       }
       if (!card.height && primary.height) { card.height = primary.height; card.width = primary.width; }
       for (const key of ["title", "poster", "duration", "captions"]) {
@@ -127,8 +141,9 @@ export function mediaCatalog(rawItems, pageUrl, documentId) {
 const observed = "observed/";
 export function renditionChoices(card) {
   return (card.renditions || []).map(r => {
-    const size = r.width && r.height ? r.width + " × " + r.height : "Source quality";
-    const description = r.audio ? ["Audio", r.language, r.bitrate ? Math.round(r.bitrate / 1000) + " kbps" : ""] : [size, r.codec, r.kind === "file" ? (r.ext || "mp4").toUpperCase() : ""];
+    const size = r.width && r.height ? r.width + " × " + r.height : r.height ? r.height + "p" : "Source quality";
+    const format = r.kind === "file" ? (r.ext || "mp4").toUpperCase() : card.declaredSources ? r.kind.toUpperCase() : "";
+    const description = r.audio ? ["Audio", r.language, r.bitrate ? Math.round(r.bitrate / 1000) + " kbps" : ""] : [size, r.codec, format];
     return {id:observed + r.id, label:description.filter(Boolean).join(" · "), width:r.width, height:r.height, bitrate:r.bitrate, audio:r.audio, language:r.language};
   });
 }
@@ -137,7 +152,7 @@ export function availableQualities(card, inspected = []) {
   if (!card.renditions || (!card.renditions.length && inspected.some(q => q.id === "source"))) return inspected;
   const detected = new Map(renditionChoices(card).map(q => [q.id, q]));
   const variants = inspected.filter(q => q.id !== "source").map(q => {
-    const path = q.url && (xMediaSource(q.url) || youtubeMediaSource(q.url))?.path;
+    const path = q.url && ((xMediaSource(q.url) || youtubeMediaSource(q.url))?.path || card.declaredSources?.find(s => s.url === q.url)?.id);
     if (!path) return q;
     const observedId = observed + path;
     const observedChoice = detected.get(observedId);
@@ -161,6 +176,7 @@ export function downloadSource(card, options) {
   }
   if (!rendition) return {item, options:hasMaster && options.choice === "source" ? {...options, choice:"auto"} : options};
   const {inlineDash, ...file} = item;
+  if (file.url !== rendition.url) { delete file.bytes; delete file.filename; }
   return {item:{...file, ...sourceFormat(rendition), url:rendition.url, width:rendition.width, height:rendition.height}, options:{...options, choice:"auto"}};
 }
 

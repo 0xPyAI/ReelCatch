@@ -123,6 +123,16 @@ test("a rescan of a post opened in-app shares one anonymous public permalink req
   assert.equal(send.mock.callCount(), 1);
 });
 
+test("a feed returns every linked post and its video slides without probing recommendations or photos", async t => {
+  const second = "MoreClip9", photo = "PhotoOnly1";
+  postData(t, [{feed:[{code, ...clip}, {code:second,carousel_media:[{media_type:1}, clip, clip]},
+    {code:photo,media_type:1}, {code:"Unlinked1",...clip}]}]);
+  const send = t.mock.method(globalThis, "fetch", () => {throw new Error("Unexpected network request");});
+  const items = await publishedInstagramMedia([code,second,photo],[code,second,photo]);
+  assert.deepEqual(items.map(i => i.instagramId).sort(), ["instagram/"+code+"/1","instagram/"+second+"/2","instagram/"+second+"/3"].sort());
+  assert.equal(send.mock.callCount(), 0);
+});
+
 test("rescan recovers media from buffered resource entries and ignores failed, partial and previous-route requests", async () => {
   const source = await readFile(new URL("../extension/scan.js",import.meta.url),"utf8");
   const base = "https://player.example", callbacks = {}, messages = [];

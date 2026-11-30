@@ -129,7 +129,7 @@ export function createPreviews(getArtwork, notify, connectPage, clips) {
     let triedPage = false;
     function pagePreview() {
       triedPage = true;
-      const port = connectPage(), image = new Image();
+      const port = connectPage(tile.item.pagePreviewFrameId ?? 0), image = new Image();
       image.alt = tile.title;
       image.className = full ? "page-preview" : "tile-player";
       current.media = image;

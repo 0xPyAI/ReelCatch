@@ -16,7 +16,7 @@ let settings = normalizeSettings(), selecting = false, canOpenFiles = false, del
 const selected = new Set();
 const mediaRows = new Map();
 const previews = createPreviews(id => send("PREVIEW_ART", {itemId:id}), notify,
-  () => api.tabs.connect(tab.id, {name:"reelcatch-youtube-preview",frameId:0}),
+  frameId => api.tabs.connect(tab.id, {name:"reelcatch-youtube-preview",frameId}),
   createClipEditor((tile, clips) => send("SAVE_CLIPS", {itemId:tile.item.id, options:tile.quality.downloadOptions(), clips})));
 const dialogs = setupDialogs(send, () => show("jobs"), id => mediaRows.get(id)?.preview.open(), notify, async id => {
   await send("RESCAN_TAB", {fresh:true}); await refreshMedia();

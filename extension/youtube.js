@@ -4,7 +4,8 @@ const playerHost = /^(?:(?:www|m|music)\.)?youtube\.com$/i;
 export function youtubeVideoId(value) {
   let url;
   try { url = new URL(value); } catch { return ""; }
-  if (url.protocol !== "https:" || !playerHost.test(url.hostname)) return "";
+  const privacyEmbed = /^(?:www\.)?youtube-nocookie\.com$/i.test(url.hostname) && url.pathname.startsWith("/embed/");
+  if (url.protocol !== "https:" || url.username || url.password || url.port || !(playerHost.test(url.hostname) || privacyEmbed)) return "";
   const id = url.pathname === "/watch" ? url.searchParams.get("v") : /^\/(?:shorts|live|embed)\/([\w-]+)\/?$/.exec(url.pathname)?.[1];
   return videoId.test(id || "") ? id : "";
 }

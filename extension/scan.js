@@ -8,21 +8,26 @@
 
   const instagram = /^(?:(?:www|m)\.)?instagram\.com$/i.test(location.hostname);
   const selector = ['video', 'audio', 'source', 'track', 'a[href]', 'meta[property^="og:video" i]', 'meta[property^="og:audio" i]',
+    'meta[name^="og:video" i]', 'meta[name^="og:audio" i]', '[itemprop~="contentUrl" i]',
     'meta[name^="twitter:player:stream" i]', 'meta[property^="twitter:player:stream" i]',
-    'script[type="application/ld+json" i]', 'link[rel~="preload" i][as="video" i]', 'link[rel~="preload" i][as="audio" i]',
-    ...(instagram ? ['script[type="application/json" i]'] : [])].join(',');
+    'script[type="application/ld+json" i]', 'script[type="application/json" i]', '[data-setup]', '[data-sources]',
+    '[data-video-src]', '[data-video-url]', '[data-hls-src]', '[data-dash-src]', 'iframe[src]', 'embed[src]', 'object[data]', 'iframe[data-src]', 'embed[data-src]',
+    'link[rel~="preload" i][as="video" i]', 'link[rel~="preload" i][as="audio" i]'].join(',');
   const linkExtension = /\.(?:3g[2p]|aac|aiff?|asf|avi|flac|flv|m3u8|m4[av]|mk[av]|mov|mp[34deg]|mpeg|ogg|og[av]|opus|vob|wav|web[am]|wm[av])$/i;
   const mimeAliases = new Map(Object.entries({mp3: 'audio/mpeg', aac: 'audio/aac', flac: 'audio/flac', mov: 'video/quicktime',
     m3u8: 'application/vnd.apple.mpegurl', hls: 'application/vnd.apple.mpegurl', mpd: 'application/dash+xml', dash: 'application/dash+xml'}));
   const seen = new Map();
   const roots = new Set();
+  const shadowRoots = new Map();
+  const waitingTags = new Set();
   const timedMedia = new Map();
   let resourceSince = 0, instagramDirty = instagram, instagramLookup = false;
   let timer;
+  let lastScan;
   let lastPageCaptions = '[]';
 
   function mediaUrl(value) {
-    if (typeof value !== 'string' || !value || value.length > 16384) return null;
+    if (typeof value !== 'string' || !value.trim() || value.startsWith('#') || value.length > 16384) return null;
     try {
       const url = new URL(value, document.baseURI);
       if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password) return null;
@@ -33,10 +38,17 @@
     }
   }
 
+  function mediaHint(url, mime) {
+    if (!url) return false;
+    return linkExtension.test(url.pathname) || /^(?:audio\/|video\/|application\/(?:dash\+xml|(?:vnd\.apple\.|x-)?mpegurl|mp4))/i.test(mime || '') ||
+      (url.search && ['filename','file','download'].some(key => linkExtension.test(url.searchParams.get(key) || '') && !/[:/\\]/.test(url.searchParams.get(key))));
+  }
+
   function add(changes, url, fields, rank, player = false) {
     if (!url) return;
     const previous = seen.get(url.href);
     const item = { ...previous?.item, url: url.href };
+    if (fields.playingType) item.playingType = fields.playingType;
     let titleRank = previous?.titleRank || 0;
     if (fields.title && rank >= titleRank) {
       item.title = fields.title.trim().slice(0, 240);
@@ -51,6 +63,7 @@
     if (fields.captions && JSON.stringify(fields.captions) !== JSON.stringify(item.captions || [])) {
       item.captions = fields.captions;
     }
+    if (fields.alternatives && JSON.stringify(fields.alternatives) !== JSON.stringify(item.alternatives || [])) item.alternatives = fields.alternatives;
     // Keep the most informative metadata across repeated events and source tags.
     player = player || Boolean(previous?.player);
     if (previous && player === previous.player && titleRank === previous.titleRank && Object.keys(item).every(key => item[key] === previous.item[key])) return;
@@ -59,6 +72,33 @@
     seen.set(url.href, entry);
     if (seen.size > 512) seen.delete(seen.keys().next().value);
     changes.set(url.href, entry);
+  }
+
+  // Only a single player's declared source list establishes that these encodings are alternatives.
+  function addSources(changes, sources, fields, rank, player = false) {
+    const variants = new Map();
+    for (const source of sources) {
+      const url = mediaUrl(source.src);
+      if (!mediaHint(url, source.mime)) {
+        if (player && url) add(changes, url, {...fields, mime:source.mime}, rank, true);
+        continue;
+      }
+      add(changes, url, {...fields, mime:source.mime, width:source.width, height:source.height}, rank, player);
+      variants.set(url.href, {url:url.href, mime:source.mime, width:source.width, height:source.height});
+    }
+    const choices = [...variants.values()];
+    if (choices.length < 2) return;
+    const adaptive = s => /(?:mpegurl|dash\+xml)/i.test(s.mime || '') || /\.(?:m3u8|mpd)$/i.test(new URL(s.url).pathname);
+    const videos = choices.filter(s => !/^audio\//i.test(s.mime) && (s.height || /^video\//i.test(s.mime) || /\.(?:mp4|m4v|webm|mkv|mov|ogv)$/i.test(new URL(s.url).pathname)));
+    const primary = choices.find(adaptive) || (videos.length ? videos : choices).reduce((best, s) => (s.height || 0) > (best.height || 0) ? s : best);
+    add(changes, mediaUrl(primary.url), {alternatives:choices}, rank, player);
+  }
+
+  function elementSources(element) {
+    const mime = element.getAttribute('type') || element.getAttribute('data-type') || '';
+    const size = element.getAttribute('size') || element.getAttribute('label') || element.getAttribute('data-res') || '';
+    const height = Number(/^(\d{2,5})p?$/.exec(size)?.[1]) || undefined;
+    return ['src','data-src','data-lazy-src','data-original'].map(attr => ({src:element.getAttribute(attr), mime, height})).filter(s => s.src);
   }
 
   function captionsOf(player) {
@@ -76,19 +116,25 @@
 
   function inspectPlayer(player, changes) {
     const title = player.getAttribute('title') || player.getAttribute('aria-label') || '';
-    const fields = { title: title || document.title, captions: captionsOf(player), poster: player.getAttribute('poster') };
+    const fields = { title: title || document.title, captions: captionsOf(player), poster: player.getAttribute('poster') || player.getAttribute('data-poster') };
     const rank = title ? 3 : 1;
     const current = mediaUrl(player.currentSrc);
     const source = mediaUrl(player.getAttribute('src'));
     add(changes, source, { ...fields, mime: player.getAttribute('type') }, rank, true);
-    for (const child of player.children) {
-      if (child.localName === 'source') add(changes, mediaUrl(child.getAttribute('src')), { ...fields, mime: child.type }, rank, true);
-    }
-    add(changes, current, { ...fields, width: player.videoWidth, height: player.videoHeight, duration: player.duration }, rank, true);
+    const children = Array.from(player.children).filter(child => child.localName === 'source').flatMap(elementSources);
+    // A playlist can reuse its element and leave old <source> children behind when src changes.
+    addSources(changes, children.length ? children : elementSources(player), fields, rank, true);
+    const playingType = current && player.readyState >= 1 && !player.mediaKeys && !mediaHint(current, player.getAttribute('type'))
+      ? (player.videoWidth ? 'video' : player.localName === 'audio' ? 'audio' : undefined) : undefined;
+    add(changes, current, { ...fields, playingType, width: player.videoWidth, height: player.videoHeight, duration: player.duration }, rank, true);
+  }
+
+  function allPlayers(selector) {
+    return [document, ...shadowRoots.keys()].flatMap(root => [...root.querySelectorAll(selector)]);
   }
 
   function socialImage() {
-    if (document.querySelectorAll('video, audio').length > 1) return;
+    if (allPlayers('video, audio').length > 1) return;
     const declared = document.querySelectorAll('meta[property="og:video" i],meta[name="twitter:player:stream" i]');
     if (new Set(Array.from(declared, meta => meta.content)).size > 1) return;
     for (const selector of ['meta[property="og:image:secure_url" i]', 'meta[property="og:image" i]', 'meta[name="twitter:image" i]', 'meta[property="twitter:image" i]']) {
@@ -98,7 +144,7 @@
   }
 
   function artworkFor(url, soleStream) {
-    const videos = Array.from(document.querySelectorAll('video'));
+    const videos = allPlayers('video');
     let player = videos.find(video => [video.currentSrc, video.getAttribute('src'), ...Array.from(video.querySelectorAll('source'), s => s.src)]
       .some(value => mediaUrl(value)?.href === url));
     // A sole MSE player can supply the still for the manifest observed in its own frame.
@@ -194,7 +240,53 @@
     }
   }
 
+  function inspectConfig(raw, changes, sourceArray = false) {
+    if (!raw || raw.length > 2 * 1024 * 1024 || (!sourceArray && !/"(?:sources|playlist|file)"\s*:/.test(raw))) return;
+    let data;
+    try { data = JSON.parse(raw); } catch { return; }
+    const pending = [sourceArray && Array.isArray(data) ? {sources:data} : data];
+    while (pending.length) {
+      const row = pending.pop();
+      if (!row || typeof row !== 'object' || row.drm || row.keySystems || row.is_drm_protected) continue;
+      const sources = Array.isArray(row.sources) ? row.sources : typeof row.file === 'string' ? [row] : [];
+      if (sources.length) {
+        const variants = [];
+        for (const entry of sources) {
+          const s = typeof entry === 'string' ? {src:entry} : entry;
+          if (!s || s.drm || s.keySystems || s.licenseUrl) continue;
+          const src = s.file || s.src || s.url;
+          const height = Number(s.height) || Number(/^(\d{2,5})p?$/i.exec(s.label || s.size || '')?.[1]) || undefined;
+          variants.push({src, mime:schemaMime(s.type || s.mimeType, false), width:Number(s.width) || undefined, height});
+        }
+        addSources(changes, variants, {title:typeof row.title === 'string' ? row.title : '', poster:row.poster || row.image}, 2);
+      }
+      for (const [key, value] of Object.entries(row)) {
+        if (!value || typeof value !== 'object' || /^(?:sources|advertising|ads|tracks|thumbnails|recommendations|related)$/i.test(key)) continue;
+        pending.push(value);
+      }
+    }
+  }
+
   function inspect(element, changes, budget) {
+    if (instagram && (element.localName === 'video' || (element.localName === 'a' && /\/(?:p|reels?|tv)\//.test(element.href)))) instagramDirty = true;
+    const setup = element.getAttribute('data-setup');
+    if (setup) inspectConfig(setup, changes);
+    const sources = element.getAttribute('data-sources');
+    if (sources) inspectConfig(sources, changes, true);
+    if (element.matches('[itemprop~="contentUrl" i]')) {
+      const scope = element.closest('[itemscope]');
+      const types = scope?.getAttribute('itemtype') || '';
+      if (/(?:^|\s)https?:\/\/schema\.org\/(?:VideoObject|AudioObject)(?:\s|$)/i.test(types)) {
+        const value = el => el?.getAttribute('content') || el?.getAttribute('href') || el?.getAttribute('src') || el?.textContent.trim();
+        const prop = name => value(scope.querySelector('[itemprop~="' + name + '" i]'));
+        const url = mediaUrl(value(element));
+        add(changes, url, {title:prop('name'), poster:prop('thumbnailUrl'), mime:schemaMime(prop('encodingFormat'), /AudioObject/i.test(types))}, 2);
+      }
+    }
+    for (const [attr, mime] of [['data-video-src',''],['data-video-url',''],['data-hls-src','application/vnd.apple.mpegurl'],['data-dash-src','application/dash+xml']]) {
+      const url = mediaUrl(element.getAttribute(attr));
+      if (mediaHint(url, mime)) add(changes, url, {mime, title:element.title, poster:element.getAttribute('poster')}, 1);
+    }
     if (element.localName === 'video' || element.localName === 'audio') {
       inspectPlayer(element, changes);
     } else if (element.localName === 'source' || element.localName === 'track') {
@@ -203,7 +295,7 @@
     } else if (element.localName === 'a') {
       const url = mediaUrl(element.getAttribute('href'));
       const mime = element.getAttribute('type') || '';
-      if (!url || !(linkExtension.test(url.pathname) || /^(?:audio\/|video\/|application\/(?:dash\+xml|(?:vnd\.apple\.|x-)?mpegurl))/i.test(mime))) return;
+      if (!mediaHint(url, mime)) return;
       const title = element.getAttribute('download') || element.getAttribute('title') || '';
       const image = element.querySelector('img');
       add(changes, url, { title, mime, poster: image?.currentSrc || image?.getAttribute('src') }, 2);
@@ -211,24 +303,57 @@
       inspectMeta(element, changes);
     } else if (element.localName === 'link') {
       add(changes, mediaUrl(element.getAttribute('href')), {mime: element.type, title: element.title}, 1);
-    } else if (instagram && element.localName === 'script' && element.type.toLowerCase() === 'application/json') {
-      if (/"(?:video_dash_manifest|video_versions|video_url)"/.test(element.textContent)) instagramDirty = true;
-    } else if (element.localName === 'script') {
+    } else if (element.localName === 'script' && element.type.toLowerCase() === 'application/json') {
+      if (instagram) instagramDirty = true;
+      else inspectConfig(element.textContent, changes);
+    } else if (element.localName === 'script' && element.type.toLowerCase() === 'application/ld+json') {
       inspectSchema(element, changes, budget);
+    } else if (element.localName.includes('-') || ['iframe','embed','object'].includes(element.localName)) {
+      const url = mediaUrl(element.getAttribute(element.localName === 'object' ? 'data' : 'src') || element.getAttribute('data-src'));
+      const mime = element.getAttribute('type');
+      if (mediaHint(url, mime)) add(changes, url, {mime, title:element.title, poster:element.getAttribute('poster')}, 1);
     }
   }
 
-  function visibleInstagramPermalink() {
-    for (const video of document.querySelectorAll('article video,[role="article"] video')) {
-      if (video.paused) continue;
-      const rect = video.getBoundingClientRect();
-      if (!rect.width || !rect.height || rect.bottom <= 0 || rect.top >= innerHeight || rect.right <= 0 || rect.left >= innerWidth) continue;
-      const article = video.closest('article,[role="article"]');
-      const dateLink = article.querySelector('time')?.closest('a[href]');
-      for (const a of [dateLink, ...article.querySelectorAll('a[href*="/reel/"],a[href*="/p/"]')]) {
-        const url = mediaUrl(a?.href);
-        if (url?.origin === location.origin && /\/(?:p|reel)\/[\w-]{5,64}\/?$/.test(url.pathname)) return url.href;
+  function instagramLinks() {
+    const links = new Set(), videoLinks = new Set(), articles = new Map();
+    for (const a of document.querySelectorAll('main a[href],article a[href],[role="main"] a[href],[role="article"] a[href]')) {
+      const url = mediaUrl(a.href);
+      if (url?.origin !== location.origin || !/\/(?:p|reels?|tv)\/[\w-]{5,64}\/?$/.test(url.pathname)) continue;
+      const article = a.closest('article,[role="article"]');
+      const hasPlayer = article?.querySelector('video');
+      if (!a.querySelector('time,img,video') && !hasPlayer) continue;
+      const link = url.origin + url.pathname;
+      links.add(link);
+      if (hasPlayer) {
+        if (!articles.has(article)) articles.set(article, new Set());
+        articles.get(article).add(link);
       }
+      if (a.querySelector('video') || (a.querySelector('time') && hasPlayer)) videoLinks.add(link);
+    }
+    for (const urls of articles.values()) if (urls.size === 1) videoLinks.add(urls.values().next().value);
+    return {permalinks:[...links], videoLinks:[...videoLinks]};
+  }
+
+  function scanTree(root, changes, budget) {
+    const trees = [root];
+    for (const tree of trees) {
+      if (tree.matches?.(selector)) inspect(tree, changes, budget);
+      for (const el of tree.querySelectorAll(selector)) inspect(el, changes, budget);
+      const visitHost = el => {
+        if (el.localName?.includes('-') && (el.getAttribute?.('src') || el.getAttribute?.('data-src')) && !el.matches(selector)) inspect(el, changes, budget);
+        if (el.shadowRoot) {
+          if (!shadowRoots.has(el.shadowRoot)) shadowRoots.set(el.shadowRoot, observeTree(el.shadowRoot));
+          trees.push(el.shadowRoot);
+        } else if (el.localName?.includes('-') && globalThis.customElements && !waitingTags.has(el.localName) && !customElements.get(el.localName)) {
+          // Components can upgrade after their host was already scanned.
+          const tag = el.localName;
+          waitingTags.add(tag);
+          customElements.whenDefined(tag).then(() => { waitingTags.delete(tag); enqueue(document); }).catch(() => waitingTags.delete(tag));
+        }
+      };
+      visitHost(tree);
+      for (const el of tree.querySelectorAll('*')) visitHost(el);
     }
   }
 
@@ -246,8 +371,7 @@
       let parent = root.parentNode;
       while (parent && !roots.has(parent)) parent = parent.parentNode;
       if (parent) continue;
-      if (root.matches?.(selector)) inspect(root, changes, budget);
-      for (const element of root.querySelectorAll(selector)) inspect(element, changes, budget);
+      scanTree(root, changes, budget);
     }
     roots.clear();
     // The worker displays the newest entries first, so actual players should arrive last.
@@ -255,11 +379,11 @@
     try {
       let instagramMessage;
       if (instagramDirty) {
-        instagramMessage = {type:'INSTAGRAM_MEDIA', permalink:visibleInstagramPermalink(), lookup:instagramLookup};
+        instagramMessage = {type:'INSTAGRAM_MEDIA', ...instagramLinks(), lookup:instagramLookup};
         instagramLookup = false;
         instagramDirty = false;
       }
-      const players = document.querySelectorAll('video, audio');
+      const players = allPlayers('video, audio');
       const only = players.length === 1 ? players[0] : null;
       const pageCaptions = only && (only.currentSrc || only.getAttribute('src') || '').startsWith('blob:') ? captionsOf(only) : [];
       const serialized = JSON.stringify(pageCaptions);
@@ -278,7 +402,7 @@
 
   function enqueue(root) {
     if (!root || (root.nodeType !== Node.ELEMENT_NODE && root !== document)) return;
-    if (root !== document && !root.firstElementChild && !root.matches(selector)) return;
+    if (root !== document && !root.firstElementChild && !root.shadowRoot && !root.localName?.includes('-') && !root.matches(selector)) return;
     if (!roots.has(document)) {
       if (root === document || roots.size >= 512) {
         roots.clear();
@@ -310,17 +434,21 @@
       const mime = entry.contentType || '';
       const url = mediaUrl(entry.name);
       // The worker checks MIME and extension together, including text/plain HLS and XML DASH.
-      if (!url || (!linkExtension.test(url.pathname) && !/^(?:audio\/|video\/|application\/(?:dash\+xml|(?:vnd\.apple\.|x-)?mpegurl|mp4))/i.test(mime))) continue;
+      if (!mediaHint(url, mime)) continue;
       if (url.searchParams.has('bytestart') || url.searchParams.has('byteend') || /^(?:bytes=)?\d+-\d*$/i.test(url.searchParams.get('range') || '')) continue;
       timedMedia.set(url.href, {url, mime});
     }
     if (timedMedia.size && timer === undefined) timer = setTimeout(flush, 100);
   }
 
-  new MutationObserver(records => {
+  function onMutations(records) {
+    if (shadowRoots.size && records.some(record => record.removedNodes.length)) {
+      for (const [root, stop] of shadowRoots) if (!root.host.isConnected) { stop(); shadowRoots.delete(root); }
+    }
     for (const record of records) {
+      if (record.target.shadowRoot && !shadowRoots.has(record.target.shadowRoot)) enqueue(record.target);
       if (record.type === 'attributes') {
-        if (record.target.matches(selector)) enqueue(record.target);
+        if (record.target.matches(selector) || record.target.localName?.includes('-')) enqueue(record.target);
         else if (record.target.localName === 'img') enqueue(record.target.closest('a[href]'));
       } else {
         for (const node of record.addedNodes) enqueue(node);
@@ -329,17 +457,24 @@
         else if (Array.from(record.removedNodes).some(node => node.matches?.('video, audio') || node.querySelector?.('video, audio'))) enqueue(document);
       }
     }
-  }).observe(document, {
-    subtree: true, childList: true, attributes: true,
-    attributeFilter: ['src', 'srcset', 'poster', 'type', 'href', 'content', 'property', 'name', 'rel', 'as', 'download', 'title', 'aria-label', 'kind', 'label', 'srclang', 'default'],
-  });
-  for (const event of ['loadstart', 'loadedmetadata', 'durationchange', 'resize', 'emptied', 'play']) {
-    document.addEventListener(event, ({ target }) => {
-      if (target.localName === 'video' || target.localName === 'audio') {
-        if (instagram && event === 'play') instagramDirty = true;
-        enqueue(target);
-      }
-    }, true);
+  }
+  function observeTree(tree) {
+    const observer = new MutationObserver(onMutations);
+    observer.observe(tree, {subtree:true, childList:true, attributes:true,
+      attributeFilter:['src','srcset','data','poster','type','href','content','property','name','rel','as','download','title','aria-label',
+        'kind','label','size','srclang','default','itemprop','itemtype','data-src','data-lazy-src','data-original','data-poster','data-type','data-res',
+        'data-video-src','data-video-url','data-hls-src','data-dash-src','data-sources','data-setup']});
+    const events = ['loadstart','loadedmetadata','durationchange','resize','emptied','play'];
+    const onMedia = ({target, type}) => {
+      if (target.localName !== 'video' && target.localName !== 'audio') return;
+      if (instagram) { instagramDirty = true; if (type === 'play') instagramLookup = true; }
+      enqueue(target);
+    };
+    for (const type of events) tree.addEventListener(type, onMedia, true);
+    return () => {
+      observer.disconnect();
+      for (const type of events) tree.removeEventListener(type, onMedia, true);
+    };
   }
   let pageUrl = location.href.split('#', 1)[0];
   function checkPage() {
@@ -356,10 +491,17 @@
   }
   window.navigation?.addEventListener('navigatesuccess', checkPage);
   window.addEventListener('popstate', checkPage);
+  // Chromium's isolated world can lack a custom-element registry. Recheck upgrades on
+  // page load and immediately when a person interacts with a newly attached shadow tree.
+  if (document.readyState !== 'complete') window.addEventListener('load', () => enqueue(document), {once:true});
+  for (const type of ['pointerdown','focusin']) document.addEventListener(type, event => {
+    for (const node of event.composedPath()) if (node.shadowRoot && !shadowRoots.has(node.shadowRoot)) enqueue(node);
+  }, true);
   window.addEventListener('pageshow', event => {
     if (event.persisted) { seen.clear(); enqueue(document); }
   });
   api.runtime.onMessage.addListener((message, _sender, reply) => {
+    if (message?.type === 'SCANNER_DOCUMENT') { reply({active:!document.prerendering}); return false; }
     if (message?.type === 'PLAYLIST_ENTRIES') {
       const entries = [];
       if (/^(?:(?:www|m|music)\.)?youtube\.com$/i.test(location.hostname) && new URL(location.href).searchParams.has('list')) {
@@ -383,10 +525,12 @@
       return false;
     }
     if (message?.type !== 'RESCAN') return;
-    rescan().then(() => reply({ ok: true }), () => reply({ ok: false }));
+    if (!message.token || lastScan?.token !== message.token) lastScan = {token:message.token, result:rescan()};
+    lastScan.result.then(() => reply({ ok: true }), () => reply({ ok: false }));
     return true;
   });
   globalThis[installKey] = rescan;
+  observeTree(document);
   collectResources(performance.getEntriesByType('resource'));
   if (globalThis.PerformanceObserver?.supportedEntryTypes?.includes('resource')) {
     new PerformanceObserver(list => collectResources(list.getEntries())).observe({type:'resource'});

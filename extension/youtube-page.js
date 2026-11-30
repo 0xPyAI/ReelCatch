@@ -1,6 +1,6 @@
 (() => {
   const api = globalThis.browser ?? globalThis.chrome;
-  if (window !== top || !/^(?:(?:www|m|music)\.)?youtube\.com$/.test(location.hostname)) return;
+  if (!/^(?:(?:(?:www|m|music)\.)?youtube\.com|(?:www\.)?youtube-nocookie\.com)$/.test(location.hostname)) return;
   const key = Symbol.for("reelcatch.youtubePlayer");
   if (globalThis[key]) { globalThis[key](); return; }
   function watchId() {
