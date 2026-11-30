@@ -9,13 +9,13 @@ The release includes a Chromium ZIP and a Firefox XPI. To recreate the packages 
 ### Chromium desktop
 
 1. Open the extensions page in your browser and enable **Developer mode**. [brave://extensions/](brave://extensions/) · [chrome://extensions/](chrome://extensions/) · [edge://extensions/](edge://extensions/)
-2. Choose **Load unpacked** and select [C:\Users\aswathvanan\brave-video-downloader\extension](C:/Users/aswathvanan/brave-video-downloader/extension). To install from the ZIP on another computer, extract it first and select the folder containing the manifest. [C:\Users\aswathvanan\brave-video-downloader\dist\reelcatch-chromium-2.3.0.zip](C:/Users/aswathvanan/brave-video-downloader/dist/reelcatch-chromium-2.3.0.zip)
+2. Choose **Load unpacked** and select [C:\Users\aswathvanan\brave-video-downloader\extension](C:/Users/aswathvanan/brave-video-downloader/extension). To install from the ZIP on another computer, extract it first and select the folder containing the manifest. [C:\Users\aswathvanan\brave-video-downloader\dist\reelcatch-chromium-2.3.1.zip](C:/Users/aswathvanan/brave-video-downloader/dist/reelcatch-chromium-2.3.1.zip)
 3. To update an existing install, finish active transfers, click **Reload** on the ReelCatch card, then refresh the video page.
 
 ### Firefox desktop
 
 1. Open [about:debugging#/runtime/this-firefox](about:debugging#/runtime/this-firefox) and choose **Load Temporary Add-on**.
-2. Select [C:\Users\aswathvanan\brave-video-downloader\dist\reelcatch-firefox-2.3.0.xpi](C:/Users/aswathvanan/brave-video-downloader/dist/reelcatch-firefox-2.3.0.xpi), then refresh the video page. Firefox removes a temporary installation on restart. Permanent installation in standard Firefox requires a Mozilla-signed XPI. [https://extensionworkshop.com/documentation/develop/temporary-installation-in-firefox/](https://extensionworkshop.com/documentation/develop/temporary-installation-in-firefox/)
+2. Select [C:\Users\aswathvanan\brave-video-downloader\dist\reelcatch-firefox-2.3.1.xpi](C:/Users/aswathvanan/brave-video-downloader/dist/reelcatch-firefox-2.3.1.xpi), then refresh the video page. Firefox removes a temporary installation on restart. Permanent installation in standard Firefox requires a Mozilla-signed XPI. [https://extensionworkshop.com/documentation/develop/temporary-installation-in-firefox/](https://extensionworkshop.com/documentation/develop/temporary-installation-in-firefox/)
 3. Use the toolbar popup or open ReelCatch in the Firefox sidebar. The Firefox build runs in regular windows only. Firefox shares extension background state across regular and private windows, so ReelCatch disables private-window access to keep media links and download history separate. [https://developer.mozilla.org/en-US/docs/Mozilla/Add-ons/WebExtensions/manifest.json/incognito](https://developer.mozilla.org/en-US/docs/Mozilla/Add-ons/WebExtensions/manifest.json/incognito)
 
 ## Work with media
@@ -53,6 +53,15 @@ ReelCatch 2.3.0 was tested on Windows with Brave 1.100, Chrome 158, Edge 158 and
 The comparison with Video DownloadHelper and the ranked feature suggestions are in [C:\Users\aswathvanan\brave-video-downloader\FEATURES.md](C:/Users/aswathvanan/brave-video-downloader/FEATURES.md).
 
 ## Development
+
+The full-resolution ReelCatch logo is available as a 1254 × 1254 PNG. [C:\Users\aswathvanan\brave-video-downloader\artwork\reelcatch-logo.png](C:/Users/aswathvanan/brave-video-downloader/artwork/reelcatch-logo.png)
+
+<details>
+<summary>ImageGen prompt for the logo</summary>
+
+Create an opaque square ReelCatch icon. A bold mint R, shaped like a curling film ribbon, wraps around a right-facing play triangle on a solid, edge-to-edge deep evergreen field. Center the mark and use broad, clean strokes readable at 16 pixels. Two flat inks. Omit extra text and decoration.
+
+</details>
 
 The extension folder includes the runtime dependencies. From the project root, run the commands below to reproduce the bundled libraries, run the tests, and build both browser packages. FFmpeg and FFprobe enable the media integration tests.
 

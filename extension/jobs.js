@@ -122,7 +122,7 @@ export function createJobs(engine, release, privateContext = false, hasProcessor
     const job = (await read()).find(j => j.id === id);
     if (!job || job.private || !["complete","failed"].includes(job.status) || !(await readSettings()).notifications) return;
     if (await api.permissions.contains({permissions:["notifications"]})) {
-      await api.notifications.create(id,{type:"basic",iconUrl:api.runtime.getURL("icons/128.png"),
+      await api.notifications.create(id,{type:"basic",iconUrl:api.runtime.getURL("icons/reelcatch-128.png"),
         title:job.status === "complete" ? "ReelCatch download saved" : "ReelCatch download failed",message:job.filename});
     }
   }
