@@ -4,7 +4,7 @@ ReelCatch 2.4 is free for everyone. Every download, preview, recording, conversi
 
 ## Install or update
 
-The published 2.3.3 packages are linked below. To build 2.4.0 from this checkout, run `npm ci` and `npm run build` in the project root. The resulting packages are `dist/reelcatch-chromium-2.4.0.zip` and `dist/reelcatch-firefox-2.4.0.xpi`.
+The published 2.3.3 packages are linked below. To build 2.4.1 from this checkout, run `npm ci` and `npm run build` in the project root. The resulting packages are `dist/reelcatch-chromium-2.4.1.zip` and `dist/reelcatch-firefox-2.4.1.xpi`.
 
 ### Chromium desktop
 
@@ -35,13 +35,16 @@ The published 2.3.3 packages are linked below. To build 2.4.0 from this checkout
 | Download captions | In **Options**, select a subtitle track to include in a video, or choose **Save subtitles separately** for a WebVTT or SRT file. Separate subtitles also work with players that don't display embedded WebVTT. |
 | Record a live HLS broadcast | Choose **Options → Record live HLS**. Set a duration or click **Finish & save** in Downloads. Recording starts at the newest complete segment. **Cancel** discards the recording. |
 | Queue several items | Use **Select** on a video page or **Add links** to paste direct media and playlist URLs separated by new lines or commas. Pasting multiple links for the same X video queues it once. Choose how many jobs run at once in **Settings**. The rest wait in the queue. |
-| Choose playlist entries | Open **Playlist** for detected media or entries loaded on a YouTube playlist page. You can also import an M3U or PLS URL. Tick individual entries, pick a quality for the batch and leave **Skip entries already saved at this quality** enabled to check local download history. YouTube entries need a media link published by the page. |
+| Choose playlist entries | Open **Playlist** on YouTube or paste a YouTube playlist link into **Add links**. **Playlist** also imports M3U and PLS lists. Select videos by title, choose a quality, and click **Download selected**. Each YouTube job looks up its source when its turn starts. **Skip entries already saved at this quality** checks that the previous file still exists. |
+| Save a YouTube video that only offers playback | In **Playlist**, choose **Record playback as WebM if needed** before starting the batch. ReelCatch first checks for a downloadable source. For playback recording it switches to a muted player tab, waits for the video to begin and records at the player's resolution in real time. You can close the popup and follow elapsed time in **Downloads**. If the player stops with an error, the job reports it and discards the incomplete recording. |
 | Manage a long download | **Downloads** shows segments, bytes, rate and estimated time remaining. **Pause** and **Resume** control on-demand transfers. To continue after a browser restart, turn on **Settings → Resume unfinished HLS and DASH downloads after a restart** with history enabled before starting the download. |
 | Organize files | Edit the filename in **Options**, enable **Ask where to save**, or use per-site subfolders and filename templates in **Settings**. **More actions** can reopen the source, copy details, open the saved file, or delete it after confirmation. |
 
 Subfolders are relative to the browser’s Downloads directory. A filename template can use a title, site, date, time, format, quality label, or text matched by a site-specific CSS selector. Settings can be exported and imported as JSON.
 
 ## Compatibility and local data
+
+ReelCatch 2.4.1 was tested in Brave and Firefox on Windows. Both listed 74 distinct videos from a YouTube playlist and saved a nine-second playback test with video and audio.
 
 ReelCatch 2.4.0 was tested in Brave and Firefox on Windows with expiring HLS and DASH links. Both browsers recovered the selected rendition, and the original-file downloads matched the source byte for byte. The recorder produced a WebM with shared audio in Brave and a video-only WebM from a simulated display source in Firefox.
 

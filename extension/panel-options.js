@@ -4,7 +4,9 @@ import { renderQualitySelect } from "./quality.js";
 const $ = id => document.getElementById(id);
 const reset = (id, entries) => $(id).replaceChildren(...entries.map(([value,label]) => new Option(label,value)));
 
-export function setupDialogs(send, showJobs, openPlayer, notify, refreshSource) {
+import {youtubePlaylistId} from "./youtube-playlist.js";
+
+export function setupDialogs(send, showJobs, openPlayer, notify, refreshSource, openPlaylist) {
   let current, revision = 0;
   const dialog = $("download-options");
   reset("format", formats.map(f => [f, formatLabels[f]]));
@@ -160,6 +162,12 @@ export function setupDialogs(send, showJobs, openPlayer, notify, refreshSource) 
     event.preventDefault();
     const submit = $("links-form").querySelector("[type=submit]"); submit.disabled = true;
     try {
+      const value = $("media-links").value.trim();
+      if (!/\s|,/.test(value) && youtubePlaylistId(value)) {
+        $("links-form").reset(); $("links-dialog").close();
+        await openPlaylist(value);
+        return;
+      }
       await send("MANUAL",{urls:$("media-links").value,hint:$("link-type").value});
       $("links-form").reset(); $("links-dialog").close(); showJobs();
     } catch (error) { message("links-error",error.message); }

@@ -2,6 +2,7 @@ import {extensionApi, openSidePanel} from "./platform.js";
 import { hostOf, normalizeSettings, readSettings, siteSettings } from "./preferences.js";
 import {createClipEditor} from "./clip-editor.js";
 import {setupPlaylist} from "./panel-playlist.js";
+import {youtubePlaylistId} from "./youtube-playlist.js";
 import { setupDialogs } from "./panel-options.js";
 import { createPreviews } from "./previews.js";
 import { mediaCatalog } from "./catalog.js";
@@ -25,10 +26,10 @@ const dialogs = setupDialogs(send, () => show("jobs"), id => mediaRows.get(id)?.
   const fresh = list.find(item => item.id === id) || await send("REFRESH_ITEM", {itemId:id});
   if (!fresh) throw new Error("This source has left the page.");
   return fresh;
-});
+}, value => playlist.open(value));
 let tab, windowId, mode = "media", jobs = [], list = [], listRevision = 0, jobRevision = 0, noticeTimer, mediaFrame;
 
-const closePlaylist = setupPlaylist(send, () => siteSettings(settings, hostOf(tab?.url)), () => show("jobs"), notify);
+const playlist = setupPlaylist(send, () => siteSettings(settings, hostOf(tab?.url)), () => show("jobs"), notify);
 
 function el(tag, cls, text) {
   const node = document.createElement(tag);
@@ -181,6 +182,12 @@ function renderMedia() {
   const supported = /^https?:\/\//.test(tab?.url || "");
   $("scan").hidden = !supported;
   if (!list.length) {
+    if (youtubePlaylistId(tab?.url)) {
+      const info = empty("YouTube playlist", "Choose the videos and quality to download.");
+      info.append(button("Choose playlist videos", "primary", () => playlist.open()));
+      $("media-list").replaceChildren(info);
+      return;
+    }
     $("media-list").replaceChildren(supported
       ? empty(...explainEmpty(pageState))
       : empty("Open a page with a video", "ReelCatch finds media on HTTP and HTTPS pages."));
@@ -201,7 +208,7 @@ function renderMedia() {
   }
 }
 
-const statusLabels = {queued: "Queued", paused: "Paused", preparing: "Reading playlist", saving: "Saving to Downloads", complete: "Saved", failed: "Failed", canceled: "Canceled"};
+const statusLabels = {queued: "Queued", paused: "Paused", preparing: "Reading playlist", saving: "Saving to Downloads", complete: "Saved", skipped:"Already saved", failed: "Failed", canceled: "Canceled"};
 const jobRows = new Map();
 function verificationText(report) {
   const facts = [];
@@ -268,6 +275,8 @@ function createJobRow(job) {
 function jobCard(job) {
   const row = jobRows.get(job.id) || createJobRow(job);
   row.current = job;
+  row.article.querySelector("h2").textContent = job.filename;
+  row.article.querySelector(".filetype").textContent = job.kind === "watch" ? "VIDEO" : job.filename.split(".").pop().toUpperCase();
   const running = ["preparing", "saving"].includes(job.status);
   const activity = job.status === "preparing" && job.activity;
   const fetching = activity?.phase === "fetching";
@@ -275,15 +284,22 @@ function jobCard(job) {
   let status = statusLabels[job.status];
   if (job.status === "complete" && job.fileRemoved) status = "File deleted";
   if (job.status === "preparing" && job.kind === "file") status = "Opening media";
+  if (job.status === "preparing" && job.kind === "watch") status = "Finding video source";
   if (fetching) {
     status = "Downloading segments";
     pct = activity.total ? Math.floor(activity.completed / activity.total * 100) : 0;
   } else if (activity?.phase === "assembling") {
-    status = "Writing MP4";
+    status = job.kind === "capture" ? "Writing WebM" : "Writing MP4";
   } else if (activity?.phase === "converting") {
     status = "Exporting " + job.filename.split(".").pop().toUpperCase();
   } else if (activity?.phase === "recording") {
     status = "Recording live"; pct = 0;
+  } else if (activity?.phase === "playback") {
+    status = "Recording playback · " + duration(activity.elapsedSeconds) + " of " + duration(activity.duration);
+  } else if (activity?.phase === "waiting-playback") {
+    status = "Waiting for the playback tab";
+  } else if (activity?.phase === "advertisement" || activity?.phase === "player") {
+    status = activity.phase === "advertisement" ? "Waiting for YouTube’s ad to finish" : "Waiting for video playback";
   } else if (activity?.phase === "refreshing") {
     status = "Looking for a fresh link"; pct = 0;
   } else if (activity?.phase === "verifying") {
@@ -402,7 +418,7 @@ async function updateTab() {
   tab = next;
   const supported = /^https?:\/\//.test(tab?.url || "");
   $("site").textContent = supported ? new URL(tab.url).hostname : "Current tab";
-  if (changed) { dialogs.invalidate(); closePlaylist(); selecting = false; selected.clear(); pageState = {}; list = []; renderMedia(); }
+  if (changed) { dialogs.invalidate(); playlist.close(); selecting = false; selected.clear(); pageState = {}; list = []; renderMedia(); }
   await refreshMedia();
   if (changed && supported) send("RESCAN_TAB").catch(() => {});
 }

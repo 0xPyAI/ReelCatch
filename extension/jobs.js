@@ -3,6 +3,7 @@ import {outputKey} from "./output-key.js";
 import {discardParts, pruneParts} from "./checkpoint.js";
 import { readSettings } from "./preferences.js";
 import {removeCapture} from "./capture-store.js";
+import {youtubeVideoId} from "./youtube.js";
 
 const busy = job => ["preparing", "saving"].includes(job.status);
 const pending = job => busy(job) || ["queued", "paused"].includes(job.status);
@@ -12,8 +13,9 @@ const key = id => "recipe:" + id;
 const resumeKey = id => "resume:" + id;
 const unchanged = Symbol("unchanged");
 
-export function createJobs(engine, release, privateContext = false, hasProcessor = () => hasOffscreenDocument(extensionApi()), refreshRecipe) {
+export function createJobs(engine, release, privateContext = false, hasProcessor = () => hasOffscreenDocument(extensionApi()), refreshRecipe, prepareWatch) {
   const api = extensionApi();
+  const lookups = new Map();
   let tail = Promise.resolve();
   const sessionJobsKey = privateContext ? "privateJobs" : "ephemeralJobs";
 
@@ -77,6 +79,27 @@ export function createJobs(engine, release, privateContext = false, hasProcessor
   }
 
   const recipeFor = async id => (await api.storage.session.get(key(id)))[key(id)];
+
+  const outputKeys = job => [job.savedKey || job.sourceKey, job.renditionKey, job.playlistKey].filter(Boolean);
+  function savedOutputs(jobs) {
+    const saved = new Map();
+    for (const job of jobs.filter(j => j.status === "complete" && !j.fileRemoved && j.verification?.status !== "warning")) {
+      for (const output of new Set(outputKeys(job))) {
+        if (!saved.has(output)) saved.set(output, []);
+        saved.get(output).push(job);
+      }
+    }
+    return saved;
+  }
+  async function existingFile(recipe, saved) {
+    const candidates = new Set([...outputKeys(recipe),recipe.legacyKey].flatMap(k => saved.get(k) || []));
+    for (const previous of candidates) {
+      if (recipe.renditionKey && previous.renditionKey && recipe.renditionKey !== previous.renditionKey) continue;
+      if (previous.downloadId == null) continue;
+      const [file] = await api.downloads.search({id:previous.downloadId});
+      if (file?.exists !== false && file?.state === "complete") return previous;
+    }
+  }
   async function add(recipes, batch) {
     const ids = await edit(async (jobs, durable) => {
       const prefs = await readSettings();
@@ -84,28 +107,14 @@ export function createJobs(engine, release, privateContext = false, hasProcessor
       const inputs = {}, result = [];
       let order = jobs.reduce((max, j) => Math.max(max, j.order || j.createdAt || 0), Date.now());
       const activeSources = new Map(jobs.filter(pending).map(job => [job.sourceKey, job.id]));
-      const saved = new Map();
-      if (batch?.skipSaved) for (const job of jobs.filter(j => j.status === "complete" && !j.fileRemoved && j.verification?.status !== "warning")) {
-        for (const key of new Set([job.savedKey || job.sourceKey, job.renditionKey].filter(Boolean))) {
-          if (!saved.has(key)) saved.set(key, []);
-          saved.get(key).push(job);
-        }
-      }
-      const queued = new Set(jobs.filter(pending).flatMap(j => [j.savedKey || j.sourceKey, j.renditionKey]).filter(Boolean));
+      const saved = batch?.skipSaved ? savedOutputs(jobs) : new Map();
+      const queued = new Set(jobs.filter(pending).flatMap(outputKeys));
       for (const recipe of recipes) {
         const capture = recipe.item.captureId && jobs.find(j => j.captureId === recipe.item.captureId);
         if (capture) { result.push(capture.id); continue; }
         const output = recipe.savedKey || recipe.sourceKey;
-        const candidates = new Set([recipe.renditionKey,output,recipe.legacyKey].flatMap(key => saved.get(key) || []));
-        let exists = false;
-        for (const previous of candidates) {
-          if (recipe.renditionKey && previous.renditionKey && recipe.renditionKey !== previous.renditionKey) continue;
-          if (previous.downloadId == null) continue;
-          const [file] = await api.downloads.search({id:previous.downloadId});
-          if (file?.exists !== false && file?.state === "complete") { exists = true; break; }
-        }
-        if (exists) { skipped++; continue; }
-        if (batch && (queued.has(output) || queued.has(recipe.renditionKey))) { active++; continue; }
+        if (saved.size && await existingFile(recipe, saved)) { skipped++; continue; }
+        if (batch && outputKeys(recipe).some(k => queued.has(k))) { active++; continue; }
         const duplicate = activeSources.get(recipe.sourceKey);
         if (duplicate) { result.push(duplicate); continue; }
         const id = crypto.randomUUID();
@@ -113,9 +122,8 @@ export function createJobs(engine, release, privateContext = false, hasProcessor
         const restart = !privateContext && !sessionOnly && !recipe.private && prefs.history && (item.kind === "capture" ||
           prefs.restartStreams && options.intent === "download" && ["hls","dash"].includes(item.kind));
         if (restart) durable[resumeKey(id)] = recipe;
-        queued.add(output);
-        if (recipe.renditionKey) queued.add(recipe.renditionKey);
-        jobs.push({id, sourceKey, savedKey:output, outputGroup:recipe.outputGroup, renditionKey:recipe.renditionKey, ...(restart ? {restart:true} : {}), filename, process, site, sessionOnly: privateContext || sessionOnly, private: privateContext, withPage: !!recipe.pageUrl, kind: item.kind, intent: options.intent,
+        for (const k of outputKeys(recipe)) queued.add(k);
+        jobs.push({id, sourceKey, savedKey:output, outputGroup:recipe.outputGroup, renditionKey:recipe.renditionKey, ...(recipe.playlistKey ? {playlistKey:recipe.playlistKey} : {}), ...(restart ? {restart:true} : {}), filename, process, site, sessionOnly: privateContext || sessionOnly, private: privateContext || !!recipe.private, withPage: !!recipe.pageUrl, kind: item.kind, intent: options.intent,
           ...(recipe.pageUrl && options.intent === "download" && ["hls","dash"].includes(item.kind) ? {partCache:true} : {}),
           ...(item.captureId ? {captureId:item.captureId} : {}),
           status: "queued", createdAt: Date.now(), order: ++order, progress: 0});
@@ -209,6 +217,53 @@ export function createJobs(engine, release, privateContext = false, hasProcessor
       }
       recipe = await recipeFor(job.id);
       if (!recipe) throw new Error("This source expired when the browser closed. Add it again from the video page.");
+      if (recipe.item.kind === "watch") {
+        const controller = new AbortController();
+        lookups.set(job.id, controller);
+        let unsavedCapture;
+        try {
+          const current = await read();
+          if (!current.some(j => j.id === job.id && j.status === "preparing")) return;
+          const previousGroups = new Set(current.filter(j => j.status === "complete" && !j.fileRemoved).map(j => j.outputGroup));
+          const report = (seconds, duration, waiting) => {
+            void edit(jobs => {
+              const j = jobs.find(j => j.id === job.id);
+              if (j?.status !== "preparing" || j.kind !== "watch") return unchanged;
+              j.activity = {phase:waiting || "playback", elapsedSeconds:seconds, duration};
+              j.progress = duration > 0 ? Math.min(seconds / duration, 1) : 0;
+            }).catch(console.error);
+          };
+          const resolved = await prepareWatch(recipe, controller.signal, {skipSaved:recipe.watch.skipSaved, previousGroups}, report);
+          unsavedCapture = resolved.item.captureId;
+          const ready = await edit(async (jobs, durable) => {
+            const j = jobs.find(j => j.id === job.id);
+            if (j?.status !== "preparing" || controller.signal.aborted) return unchanged;
+            if (recipe.watch.skipSaved && await existingFile(resolved, savedOutputs(jobs))) {
+              j.status = "skipped";
+              return false;
+            }
+            const {filename, process, savedKey, sourceKey, renditionKey, outputGroup} = resolved;
+            Object.assign(j, {filename, process, savedKey, sourceKey, renditionKey, outputGroup, kind:resolved.item.kind, intent:resolved.options.intent});
+            delete j.activity;
+            if (resolved.item.captureId) j.captureId = resolved.item.captureId;
+            if (["hls","dash"].includes(j.kind)) {
+              j.partCache = true;
+              const prefs = await readSettings();
+              if (!j.sessionOnly && !j.private && prefs.history && prefs.restartStreams) { j.restart = true; durable[resumeKey(j.id)] = resolved; }
+            }
+            await api.storage.session.set({[key(j.id)]:resolved});
+            return {...j};
+          });
+          if (!ready) {
+            void pump(); return;
+          }
+          unsavedCapture = undefined;
+          job = ready; recipe = resolved;
+        } finally {
+          lookups.delete(job.id);
+          if (unsavedCapture) await removeCapture(unsavedCapture).catch(() => {});
+        }
+      }
       if (job.streamPaused) {
         await engine({action: "resume", id: job.id});
         await edit(jobs => {
@@ -348,8 +403,8 @@ export function createJobs(engine, release, privateContext = false, hasProcessor
     if (action === "SOURCE_PAGE") {
       const recipe = await recipeFor(id);
       if (!recipe?.pageUrl) throw new Error("The original page is unavailable for this download.");
-      const tab = await api.tabs.get(recipe.sourceTabId).catch(() => null);
-      if (tab?.url === recipe.pageUrl) {
+      const tab = Number.isInteger(recipe.sourceTabId) ? await api.tabs.get(recipe.sourceTabId).catch(() => null) : null;
+      if (tab && !!tab.incognito === !!job.private && (tab.url === recipe.pageUrl || recipe.watch && youtubeVideoId(tab.url) === youtubeVideoId(recipe.pageUrl))) {
         await api.tabs.update(tab.id,{active:true}); await api.windows.update(tab.windowId,{focused:true});
       } else {
         const windows = await api.windows.getAll({windowTypes:["normal"]});
@@ -376,6 +431,10 @@ export function createJobs(engine, release, privateContext = false, hasProcessor
           delete current.error; delete current.downloadId; current.progress = 0; current.status = "queued";
         });
         return pump();
+      }
+      if (recipe.watch) {
+        return add([{...recipe, item:{kind:"watch",url:recipe.pageUrl,title:recipe.watch.title}, sourceKey:recipe.playlistKey, savedKey:recipe.playlistKey,
+          renditionKey:"", copyOriginal:false, watch:{...recipe.watch,skipSaved:false}}]);
       }
       return add([recipe]);
     }
@@ -413,7 +472,8 @@ export function createJobs(engine, release, privateContext = false, hasProcessor
         current.status = "canceled";
         return snap;
       });
-      if (canceled?.downloadId != null) {
+      if (canceled?.kind === "watch") lookups.get(id)?.abort();
+      else if (canceled?.downloadId != null) {
         await api.downloads.cancel(canceled.downloadId).catch(() => {});
         await nativeChanged({id: canceled.downloadId, state: {}});
       } else if (canceled && (canceled.status === "preparing" || canceled.streamPaused) && processed(canceled)) await engine({action: "cancel", id});
@@ -471,6 +531,8 @@ export function createJobs(engine, release, privateContext = false, hasProcessor
           if (job.status === "failed" && job.restart && recipe) {
             delete job.downloadId; delete job.error; job.status = "queued";
           } else if (!pending(job) && processed(job)) releaseIds.push(job.id);
+        } else if (job.kind === "watch" && recipe && !lookups.has(job.id)) {
+          job.status = "queued";
         } else if (job.restart && recipe && !running.includes(job.id)) {
           delete job.streamPaused; delete job.activity; job.progress = 0;
           if (job.status !== "paused") job.status = "queued";

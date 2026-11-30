@@ -167,14 +167,46 @@ async function copyOriginal(url, file, request, task, report) {
   } finally { await reader.cancel().catch(() => {}); }
 }
 
+// MediaRecorder can leave WebM without a seek index or append a tail after the player ended.
+async function finalizePlayback(item, output, signal, onProgress) {
+  const raw = await (await captureFile(item.captureId)).getFile();
+  const {duration} = await verifyMedia(raw, {}, signal);
+  const end = duration > item.duration + 0.1 ? item.duration : undefined;
+  const {exportMedia} = await import("./export-media.js");
+  async function write(end) {
+    const sink = await output.createWritable();
+    try {
+      await exportMedia(raw, sink, {format:"webm", end, signal, onProgress});
+      await closeTarget(sink);
+    } catch (error) {
+      await sink.abort().catch(() => {});
+      throw error;
+    }
+  }
+  try {
+    if (end) {
+      try { await write(end); return; }
+      catch (error) {
+        signal.throwIfAborted();
+        if (error.name === "QuotaExceededError") return raw;
+      }
+    }
+    await write();
+  } catch {
+    signal.throwIfAborted();
+    // Some native Firefox recordings are playable but cannot be remuxed. The saved original still gets a track check.
+    return raw;
+  }
+}
+
 async function save(message, task, publish) {
   const {id, kind, url, choice, item, options} = message;
   const {signal} = task.controller;
-  let writable;
+  let writable, originalPlayback;
   let selected = {}, expired = false, nativeFallback = !!message.copyOriginal;
   const report = progressReporter(id, publish);
   try {
-    const dir = kind === "capture" ? null : await storage;
+    const dir = kind === "capture" && !item.playback ? null : await storage;
     const ext = kind === "capture" ? item.ext : outputDetails(item, options).ext;
     const outputName = id + "." + ext;
     if (dir) task.files.push(outputName);
@@ -192,6 +224,10 @@ async function save(message, task, publish) {
       nativeFallback = false;
     } else if (kind === "capture") {
       selected = {video:true, audio:item.hasAudio, width:item.width, height:item.height, duration:item.duration};
+      if (item.playback) {
+        report.onActivity({phase:"assembling"});
+        originalPlayback = await finalizePlayback(item, file, signal, report.onProgress);
+      }
     } else if (options.intent === "subtitle") {
       if (!caption) throw new Error("No subtitle track was found.");
       const {toSrt} = await import("./captions.js");
@@ -244,7 +280,7 @@ async function save(message, task, publish) {
       }
     }
     signal.throwIfAborted();
-    const result = await file.getFile();
+    const result = originalPlayback || await file.getFile();
     if (!result.size) throw new Error("The stream contained no downloadable video or audio.");
     let verification;
     if (options.intent !== "subtitle") {

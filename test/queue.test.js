@@ -162,6 +162,48 @@ test("playlist skips an existing rendition across quality settings and requeues 
   await mgr.pump(); await delay(15);
 });
 
+test("playlist videos resolve in queue order, cancel during lookup, isolate failures and remember the saved file", async t => {
+  const local = store(), session = store(), started = [], downloads = [];
+  globalThis.chrome = {storage:{local,session},runtime:{getURL:s=>s,getContexts:async()=>[]},
+    downloads:{search:async({id})=>[downloads[id]],download:async request => {
+      downloads.push({...request,state:"complete",exists:true}); return downloads.length - 1;
+    }}};
+  t.after(() => { delete globalThis.chrome; });
+  await local.set({preferences:{maxConcurrent:1}});
+  const make = name => ({item:{kind:"watch",title:name,url:"https://www.youtube.com/watch?v="+name},
+    pageUrl:"https://www.youtube.com/watch?v="+name, site:"www.youtube.com", options:normalizeOptions({qualityHeight:720}),
+    filename:name+".mp4", sourceKey:name,savedKey:name,playlistKey:name,watch:{skipSaved:true}});
+  const manager = createJobs(async()=>{},async()=>{},false,async()=>false,null,async (recipe, signal) => {
+    const name = recipe.item.title; started.push(name);
+    if (name === "cancel") await new Promise((_,reject) => signal.addEventListener("abort",()=>reject(signal.reason),{once:true}));
+    if (name === "unavailable") throw new Error("Video is unavailable.");
+    assert.equal(recipe.options.qualityHeight,720);
+    return {...recipe,item:{kind:"file",url:"https://video.test/signed.mp4"},process:false,
+      filename:"A selected video.mp4",savedKey:"actual-rendition",renditionKey:"720"};
+  });
+  const batch = {skipSaved:true};
+  const {ids} = await manager.add(["cancel","unavailable","playable"].map(make),batch);
+  async function until(check) {
+    for (let i=0;i<150;i++) { if (check(await manager.list())) return; await delay(3); }
+    assert.fail("Playlist jobs did not reach the expected state.");
+  }
+  await until(()=>started.length === 1);
+  assert.deepEqual(started,["cancel"]);
+  assert.equal((await manager.add([make("playable")],batch)).active,1);
+  await manager.control("CANCEL",ids[0]);
+  await until(rows=>rows.some(j=>j.id===ids[2] && j.status==="complete"));
+  const byId = new Map((await manager.list()).map(j=>[j.id,j]));
+  assert.equal(byId.get(ids[0]).status,"canceled"); assert.match(byId.get(ids[1]).error,/unavailable/);
+  assert.equal(byId.get(ids[2]).filename,"A selected video.mp4");
+  assert.deepEqual(started,["cancel","unavailable","playable"]);
+  assert.equal(downloads.length,1);
+  assert.equal((await manager.add([make("playable")],batch)).skipped,1);
+  assert.doesNotMatch(JSON.stringify(local.data),/youtube\.com\/watch|signed\.mp4/);
+  downloads[0].exists = false;
+  assert.equal((await manager.add([make("playable")],batch)).ids.length,1);
+  await until(()=>downloads.length === 2);
+});
+
 test("private and regular queues isolate identical links and a paused native download resumes after the source session ends", async t => {
   const local = store(), session = store(), native = new Map();
   globalThis.chrome = {storage: {local, session}, runtime: {getContexts: async () => []}, downloads: {

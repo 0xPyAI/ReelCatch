@@ -74,12 +74,18 @@
   </dialog>
   <dialog id="playlist-dialog" aria-labelledby="playlist-title">
     <form id="playlist-form"><header class="dialog-heading"><h2 id="playlist-title">Playlist</h2><button data-close type="button" class="text-button">Close</button></header>
-      <label>Import an M3U or PLS playlist<textarea id="playlist-url" rows="2" placeholder="Paste a playlist URL or entries"></textarea></label>
-      <button type="button" class="secondary" id="playlist-import">Load entries</button>
+      <label>YouTube, M3U or PLS playlist<textarea id="playlist-url" rows="2" placeholder="Paste a playlist link or entries"></textarea></label>
+      <div class="source-tools"><button type="button" class="secondary" id="playlist-import">Load entries</button><button type="button" class="text-button" id="playlist-current">Read current page</button></div>
       <div class="source-tools"><button type="button" class="text-button" id="playlist-all">Select all</button><button type="button" class="text-button" id="playlist-none">Clear selection</button></div>
       <div id="playlist-entries" class="entry-list" aria-label="Playlist entries"></div>
       <label>Video quality for selected entries<select id="playlist-quality"></select></label>
       <label class="check"><input type="checkbox" id="playlist-skip" checked>Skip entries already saved at this quality</label>
+      <label id="playlist-fallback-label" hidden>When YouTube has no direct file<select id="playlist-fallback">
+        <option value="player">Check the player in a muted tab</option>
+        <option value="record">Record playback as WebM if needed</option>
+        <option value="link">Mark the video unavailable</option>
+      </select></label>
+      <p id="playlist-record-help" class="help" hidden>Recording switches to a muted player tab and takes the length of the video. The WebM uses the player’s resolution.</p>
       <p id="playlist-status" class="help" role="status"></p><button class="primary" id="playlist-save" type="submit">Download selected</button>
     </form>
   </dialog>

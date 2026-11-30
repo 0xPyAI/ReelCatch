@@ -1,6 +1,7 @@
 import {classifyMedia} from "./discovery.js";
 import {mediaCatalog} from "./catalog.js";
 import {publishedYoutubeMedia, youtubeMediaSource, youtubeVideoId} from "./youtube.js";
+import {youtubePlaylistEntries, youtubePlaylistId} from "./youtube-playlist.js";
 
 function address(value, base) {
   try {
@@ -64,6 +65,18 @@ export async function importPlaylist(value, fetchMedia) {
   if (!text) throw new Error("Enter a playlist URL or paste its entries.");
   if (!/\s/.test(text) && address(text)) {
     const url = address(text), direct = classifyMedia(url);
+    const listId = youtubePlaylistId(url);
+    if (listId) {
+      const page = "https://www.youtube.com/playlist?list=" + listId;
+      const response = await fetchMedia(page, {signal:AbortSignal.timeout(15000)});
+      if (response.url && youtubePlaylistId(response.url) !== listId) {
+        await response.body?.cancel();
+        throw new Error("Open this playlist in YouTube, then choose Playlist in ReelCatch.");
+      }
+      const result = youtubePlaylistEntries(listId, initialData(await readText(response), "ytInitialData"));
+      if (!result.entries.length) throw new Error(result.error || "No playlist videos were visible. Open this playlist in YouTube and try again.");
+      return result;
+    }
     if ((direct && direct.kind !== "hls") || youtubeVideoId(url)) return parsePlaylist(url);
     const res = await fetchMedia(url, {signal:AbortSignal.timeout(15000)});
     return parsePlaylist(await readText(res), res.url || url);
@@ -71,9 +84,12 @@ export async function importPlaylist(value, fetchMedia) {
   return parsePlaylist(text);
 }
 
-// Read only the JSON published in the watch page. The playlist importer never executes downloaded page code.
-export function playerResponse(html) {
-  const match = /(?:\bvar\s+ytInitialPlayerResponse|window\[["']ytInitialPlayerResponse["']\])\s*=\s*(?=\{)/.exec(html);
+// Parse the site's JSON without executing the page's scripts.
+function initialData(html, name) {
+  const assignment = name === "ytInitialData"
+    ? /(?:\bvar\s+ytInitialData|window\[["']ytInitialData["']\]|window\.ytInitialData)\s*=\s*(?=\{)/
+    : /(?:\bvar\s+ytInitialPlayerResponse|window\[["']ytInitialPlayerResponse["']\]|window\.ytInitialPlayerResponse)\s*=\s*(?=\{)/;
+  const match = assignment.exec(html);
   if (!match) return null;
   const start = match.index + match[0].length;
   let depth = 0, quoted = false;
@@ -89,17 +105,26 @@ export function playerResponse(html) {
   return null;
 }
 
-export async function playlistItem(entry, fetchMedia) {
+export function playerResponse(html) { return initialData(html, "ytInitialPlayerResponse"); }
+
+export async function playlistItem(entry, fetchMedia, signal) {
   const url = address(entry.url);
   if (!url) throw new Error("This entry has an invalid URL.");
   const videoId = youtubeVideoId(url);
   if (videoId) {
-    const response = playerResponse(await readText(await fetchMedia(url, {signal:AbortSignal.timeout(15000)})));
+    const timeout = AbortSignal.timeout(15000);
+    const response = playerResponse(await readText(await fetchMedia(url, {signal:signal ? AbortSignal.any([signal, timeout]) : timeout})));
     const media = response ? publishedYoutubeMedia(videoId, response) : [];
     const items = media.filter(item => youtubeMediaSource(item.url)?.asset).map(item => ({
       ...item, ...classifyMedia(item.url, item.mime), id:item.url, youtubeId:videoId}));
     const card = mediaCatalog(items, url).items.find(item => item.youtubeId === videoId);
-    if (!card) throw new Error("The watch page did not publish a downloadable source. Open it and play the video.");
+    if (!card) {
+      const reason = response?.playabilityStatus;
+      if (reason?.status && reason.status !== "OK" && reason.reason) throw new Error(String(reason.reason).slice(0,300));
+      const error = new Error("YouTube did not publish a downloadable source for this video. Open its Source page to play it.");
+      error.playerOnly = true;
+      throw error;
+    }
     return card;
   }
   let format = classifyMedia(url, entry.kind === "hls" ? "application/vnd.apple.mpegurl" : "");

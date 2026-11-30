@@ -528,24 +528,6 @@
   });
   api.runtime.onMessage.addListener((message, _sender, reply) => {
     if (message?.type === 'SCANNER_DOCUMENT') { reply({active:!document.prerendering}); return false; }
-    if (message?.type === 'PLAYLIST_ENTRIES') {
-      const entries = [];
-      if (/^(?:(?:www|m|music)\.)?youtube\.com$/i.test(location.hostname) && new URL(location.href).searchParams.has('list')) {
-        const list = new URL(location.href).searchParams.get('list'), videos = new Map();
-        for (const link of document.querySelectorAll('a[href*="watch?"]')) {
-          const url = mediaUrl(link.href), id = url?.searchParams.get('v');
-          if (!id || !/^[\w-]{11}$/.test(id) || url.pathname !== '/watch' || !/^(?:(?:www|m|music)\.)?youtube\.com$/i.test(url.hostname)) continue;
-          const row = link.closest('ytd-playlist-video-renderer,ytd-playlist-panel-video-renderer,ytm-playlist-video-renderer,ytm-playlist-panel-video-renderer');
-          if (!row && url.searchParams.get('list') !== list) continue;
-          const title = row?.querySelector('#video-title')?.textContent.trim() || link.title || link.textContent.trim() || link.getAttribute('aria-label');
-          const entry = videos.get(id);
-          if (entry) entry.title ||= title;
-          else videos.set(id, {url:'https://www.youtube.com/watch?v=' + id, title, kind:'watch'});
-        }
-        for (const entry of videos.values()) entries.push(entry);
-      }
-      reply(entries); return false;
-    }
     if (message?.type === 'PREVIEW_ART') {
       reply({pictures: artworkFor(message.url, message.soleStream)});
       return false;

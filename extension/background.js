@@ -7,6 +7,9 @@ import { defaultTitle, downloadPath, hostOf, normalizeOptions, outputDetails, re
 import {outputKey} from "./output-key.js";
 import { createJobs } from "./jobs.js";
 import {importPlaylist, playlistItem} from "./playlist.js";
+import {youtubePlaylistEntries, youtubePlaylistId} from "./youtube-playlist.js";
+import {checkLink} from "./link-check.js";
+import {recordWatchTab} from "./watch-recording.js";
 import { mediaRequest, sessionFor } from "./media-request.js";
 import { availableQualities, downloadSource, mediaCatalog, signedResource, xMediaSource } from "./catalog.js";
 import {publishedYoutubeMedia, youtubeMediaSource, youtubeVideoId} from "./youtube.js";
@@ -28,12 +31,18 @@ const fragmentTabs = new Set();
 const pendingFormats = new Map();
 let creatingDocument;
 
-function inOrder(key, operation) {
+function inOrder(key, operation, signal) {
   const result = (queues.get(key) || Promise.resolve()).then(operation);
   const tail = result.catch(() => {});
   queues.set(key, tail);
   tail.then(() => { if (queues.get(key) === tail) queues.delete(key); });
-  return result;
+  if (!signal) return result;
+  return new Promise((resolve,reject) => {
+    const abort = () => reject(signal.reason);
+    if (signal.aborted) abort();
+    else signal.addEventListener("abort", abort, {once:true});
+    result.then(resolve,reject).finally(() => signal.removeEventListener("abort", abort));
+  });
 }
 
 function mediaUrl(value) {
@@ -380,6 +389,10 @@ async function release(id) {
 }
 const privateContext = api.extension?.inIncognitoContext === true;
 async function refreshRecipe(recipe, choice) {
+  if (recipe.watch) {
+    const {card} = await findWatchSource(recipe, AbortSignal.timeout(25000));
+    return renewedRecipe(recipe, {items:[card], byId:new Map([[card.id,card]])}, choice);
+  }
   async function scanSource() {
     const tab = await pageContext(recipe.sourceTabId);
     if (!recipe.pageUrl || mediaUrl(tab.url) !== recipe.pageUrl || !!tab.incognito !== !!recipe.private) {
@@ -404,11 +417,118 @@ async function refreshRecipe(recipe, choice) {
   const last = await scanSource();
   return renewedRecipe(recipe, last.catalog, choice, last.observed);
 }
-const jobs = createJobs(engine, release, privateContext, () => backgroundPage ? Boolean(pageEngine) : hasOffscreenDocument(api), refreshRecipe);
+const jobs = createJobs(engine, release, privateContext, () => backgroundPage ? Boolean(pageEngine) : hasOffscreenDocument(api), refreshRecipe, prepareWatch);
 api.downloads.onChanged.addListener(delta => jobs.nativeChanged(delta).catch(console.error));
 
 async function pageContext(tabId) {
   return Number.isInteger(tabId) ? api.tabs.get(tabId).catch(() => ({})) : {};
+}
+
+async function listFromTab(tab, listId) {
+  const [page] = await api.scripting.executeScript({target:{tabId:tab.id,frameIds:[0]}, world:"MAIN", func:youtubePlaylistEntries, args:[listId]}).catch(() => []);
+  return page?.result;
+}
+
+async function findWatchSource(recipe, signal, recordProgress) {
+  const {watch, options, pageUrl} = recipe, id = youtubeVideoId(pageUrl);
+  const fetchMedia = mediaRequest(watch.sessionOrigin);
+  let problem = "YouTube only offered in-player playback. Select this video with playback recording enabled to save a WebM.";
+  const checked = new Map();
+  async function usable(card) {
+    if (card?.youtubeId !== id) return false;
+    const chosen = downloadSource(card, options).item;
+    if (chosen.mediaType === "audio" && !["mp3","m4a"].includes(options.format)) return false;
+    if (chosen.kind !== "file") return true;
+    if (!checked.has(chosen.url)) {
+      const timeout = AbortSignal.any([signal, AbortSignal.timeout(6000)]);
+      checked.set(chosen.url, await checkLink(chosen, options, timeout, fetchMedia));
+    }
+    const result = checked.get(chosen.url);
+    if (!result.ok) problem = result.message;
+    return result.ok;
+  }
+  async function inTab(tab) {
+    if (youtubeVideoId(tab.url) !== id || !!tab.incognito !== recipe.private) return;
+    await readYoutube({tab, frameId:0}).catch(() => {});
+    const state = await readCatalog(tab.id);
+    const card = catalogFor(state).byId.get("youtube/" + id);
+    if (await usable(card) && youtubeVideoId((await pageContext(tab.id)).url) === id) return card;
+  }
+  const open = await api.tabs.query({url:["https://*.youtube.com/*","https://youtube.com/*"]});
+  for (const tab of open.filter(t => youtubeVideoId(t.url) === id && !!t.incognito === recipe.private)) {
+    signal.throwIfAborted();
+    const card = await inTab(tab);
+    if (card) return {card, tab};
+  }
+  try {
+    signal.throwIfAborted();
+    const card = await playlistItem({url:pageUrl}, fetchMedia, signal);
+    if (await usable(card)) return {card};
+  } catch (error) {
+    signal.throwIfAborted();
+    if (!error.playerOnly) throw error;
+  }
+  // A loaded player can publish complete files or manifests absent from the watch HTML.
+  // An existing watch tab belongs to the user. Never navigate, mute or close it.
+  const recordPlayback = watch.recordPlayback && recordProgress;
+  if (!recordPlayback && (!watch.readPlayer || open.some(t => youtubeVideoId(t.url) === id && !!t.incognito === recipe.private))) throw new Error(problem);
+  const windows = await api.windows.getAll({windowTypes:["normal"]});
+  const matching = windows.filter(w => !!w.incognito === recipe.private);
+  const host = matching.find(w => w.id === watch.windowId) || matching[0];
+  if (!host) throw new Error(problem);
+  signal.throwIfAborted();
+  const temp = await api.tabs.create({windowId:host.id, active:false, url:"about:blank"});
+  let recordingTab = false;
+  try {
+    await api.tabs.update(temp.id, {muted:true, url:pageUrl});
+    const end = Date.now() + 9000;
+    for (;;) {
+      signal.throwIfAborted();
+      const tab = await pageContext(temp.id);
+      const destination = tab.pendingUrl || tab.url;
+      if (tab.id == null || tab.active || (destination && destination !== "about:blank" && youtubeVideoId(destination) !== id)) break;
+      const card = await inTab(tab);
+      if (card) return {card};
+      if (Date.now() >= end) {
+        if (recordPlayback && youtubeVideoId(tab.url) === id) {
+          recordProgress(0,0,"waiting-playback");
+          const recording = await inOrder("playback:" + host.id, async () => {
+            signal.throwIfAborted();
+            const current = await pageContext(temp.id);
+            if (youtubeVideoId(current.url) !== id) throw new Error("The playback tab changed before recording started.");
+            // Both browsers defer starting a player in a tab that has never been foregrounded.
+            await api.tabs.update(temp.id, {active:true});
+            recordingTab = true;
+            return recordWatchTab(api, temp.id, id, signal, recordProgress);
+          }, signal);
+          return {recording};
+        }
+        break;
+      }
+      await new Promise(resolve => setTimeout(resolve, 500));
+    }
+  } finally {
+    const tab = await pageContext(temp.id);
+    const destination = tab.pendingUrl || tab.url;
+    if (tab.id != null && (recordingTab || !tab.active) && (!destination || destination === "about:blank" || youtubeVideoId(destination) === id)) await api.tabs.remove(tab.id).catch(() => {});
+  }
+  throw new Error(problem);
+}
+
+async function prepareWatch(recipe, signal, batch, recordProgress) {
+  const {card, tab, recording} = await findWatchSource(recipe, signal, recordProgress);
+  if (recording) {
+    const item = {...recording,title:recipe.item.title};
+    const options = {...recipe.options, format:"webm", intent:"capture", audioLanguage:"", qualityLabel:item.height + "p"};
+    const filename = downloadPath(item, options, recipe.watch.settings, {host:recipe.site, pageTitle:item.title});
+    return {...recipe, item, options, filename, copyOriginal:false, process:true,
+      renditionKey:await outputKey([recipe.outputGroup,"playback",item.height,item.width])};
+  }
+  signal.throwIfAborted();
+  const source = {id:tab?.id, url:recipe.pageUrl, title:recipe.watch.title || card.title, incognito:recipe.private};
+  const resolved = await makeRecipe({...card, title:recipe.watch.title || card.title}, recipe.options, recipe.watch.settings, source,
+    selector => readPageText(source.id, selector), batch);
+  return {...resolved, watch:recipe.watch, playlistKey:recipe.playlistKey};
 }
 
 async function makeRecipe(card, input, settings, tab, pageText, batch) {
@@ -443,7 +563,7 @@ async function makeRecipe(card, input, settings, tab, pageText, batch) {
   const [sourceKey, outputGroup] = await Promise.all([outputKey(identity), outputKey([asset, route, transform])]);
   const savedKey = await outputKey([outputGroup, choice, choice === "auto" && item.kind !== "file" ? qualityHeight : 0]);
   let resolved = item.kind === "file" ? "source" : options.choice !== "auto" ? options.choice : "";
-  if (!resolved && batch?.previousGroups.has(outputGroup)) {
+  if (!resolved && item.kind !== "watch" && batch?.previousGroups?.has(outputGroup)) {
     resolved = await engine({action:"resolution", item, options}).catch(() => "");
   }
   const renditionKey = resolved ? await outputKey([outputGroup, resolved]) : "";
@@ -452,15 +572,17 @@ async function makeRecipe(card, input, settings, tab, pageText, batch) {
     private: !!tab.incognito, sessionOnly: !prefs.history || !!tab.incognito};
 }
 
+async function readPageText(tabId, selector) {
+  const result = await api.scripting.executeScript({target:{tabId},
+    func:value => document.querySelector(value)?.textContent?.trim().slice(0,230) || "", args:[selector]}).catch(() => []);
+  return result[0]?.result || "";
+}
+
 async function addItems(items, options, tab, perItem, batch) {
   const settings = await readSettings();
   const matches = new Map(), recipes = [];
   function pageText(selector) {
-    if (!matches.has(selector)) {
-      const lookup = api.scripting.executeScript({target: {tabId: tab.id},
-        func: value => document.querySelector(value)?.textContent?.trim().slice(0, 230) || "", args: [selector]});
-      matches.set(selector, lookup.then(results => results[0]?.result || "").catch(() => ""));
-    }
+    if (!matches.has(selector)) matches.set(selector, readPageText(tab.id, selector));
     return matches.get(selector);
   }
   // Keep large pastes responsive while hashing every requested source.
@@ -529,40 +651,67 @@ async function fromPanel(message) {
     return addItems(items, message.options || {}, {incognito: tab.incognito});
   }
   if (type === "PLAYLIST_ENTRIES") {
-    const links = await api.tabs.sendMessage(tabId, {type:"PLAYLIST_ENTRIES"}, {frameId:0}).catch(() => []);
-    if (Array.isArray(links) && links.length) return links.filter(e => youtubeVideoId(e.url));
+    const tab = await pageContext(tabId), listId = youtubePlaylistId(tab.url);
+    if (listId) {
+      const visible = await listFromTab(tab, listId);
+      if (visible?.entries.length && !visible.partial) return visible;
+      const prefs = siteSettings(await readSettings(), hostOf(tab.url));
+      const published = await importPlaylist(tab.url, mediaRequest(sessionFor(tab.url, tab.url, prefs.sessionMedia))).catch(error => {
+        if (visible?.entries.length) return visible;
+        throw error;
+      });
+      return visible?.entries.length > published.entries.length && published.partial ? visible : published;
+    }
     return catalogFor(await readCatalog(tabId)).items.map(item => ({itemId:item.id, title:item.title || item.filename, url:item.url}));
   }
   if (type === "IMPORT_PLAYLIST") {
     const tab = await pageContext(tabId), prefs = siteSettings(await readSettings(), hostOf(tab.url));
+    const listId = youtubePlaylistId(message.value);
+    if (listId && listId === youtubePlaylistId(tab.url)) return fromPanel({type:"PLAYLIST_ENTRIES",tabId});
     return importPlaylist(message.value, mediaRequest(sessionFor(tab.url, tab.url, prefs.sessionMedia)));
   }
   if (type === "QUEUE_PLAYLIST") {
     if (!Array.isArray(message.entries) || !message.entries.length) throw new Error("Select at least one entry.");
-    const tab = await pageContext(tabId), prefs = siteSettings(await readSettings(), hostOf(tab.url));
+    const tab = await pageContext(tabId), settings = await readSettings(), prefs = siteSettings(settings, hostOf(tab.url));
     const state = await readCatalog(tabId), catalog = catalogFor(state);
     const fetchMedia = mediaRequest(sessionFor(tab.url, tab.url, prefs.sessionMedia));
     const skipSaved = message.skipSaved !== false;
     const previousGroups = new Set(skipSaved ? (await jobs.list()).filter(j => j.status === "complete" && !j.fileRemoved).map(j => j.outputGroup) : []);
     const result = {queued:0, skipped:0, active:0, errors:[]};
-    for (let i = 0; i < message.entries.length; i += 4) {
-      const entries = message.entries.slice(i, i + 4);
+    const batch = {skipSaved, previousGroups}, input = {qualityHeight:message.height};
+    const recipes = [], matches = new Map();
+    const pageText = selector => {
+      if (!matches.has(selector)) matches.set(selector, readPageText(tab.id, selector));
+      return matches.get(selector);
+    };
+    for (let i = 0; i < message.entries.length; i += 12) {
+      const entries = message.entries.slice(i, i + 12);
       const resolved = await Promise.allSettled(entries.map(async e => {
-        const existing = e.itemId ? catalog.byId.get(e.itemId) : catalog.byId.get("youtube/" + youtubeVideoId(e.url));
-        if (e.itemId || existing) return withCaptions(existing, state);
-        return playlistItem(e, fetchMedia);
+        if (e.unavailable) throw new Error("YouTube marked this video unavailable.");
+        const videoId = youtubeVideoId(e.url);
+        if (videoId && !e.itemId) {
+          const url = "https://www.youtube.com/watch?v=" + videoId;
+          const title = String(e.title || "").trim().slice(0,300);
+          const target = {url, title:title || videoId, incognito:!!tab.incognito};
+          const item = {kind:"watch", id:"youtube/" + videoId, url, title:target.title};
+          const recipe = await makeRecipe(item, input, settings, target, pageText);
+          const {rules, ...effective} = siteSettings(settings, hostOf(url));
+          recipe.watch = {title, windowId:tab.windowId, settings:{...effective,rules:[]}, sessionOrigin:sessionFor(url,url,effective.sessionMedia),
+            readPlayer:message.readPlayer !== false, recordPlayback:message.recordPlayback === true, skipSaved};
+          recipe.playlistKey = recipe.watch.recordPlayback ? await outputKey([recipe.savedKey,"allow-playback"]) : recipe.savedKey;
+          recipe.sourceKey = recipe.savedKey = recipe.playlistKey;
+          return recipe;
+        }
+        const item = e.itemId ? withCaptions(catalog.byId.get(e.itemId), state) : await playlistItem(e, fetchMedia);
+        return makeRecipe(item, input, settings, tab, pageText, batch);
       }));
-      const items = [];
       for (const [n, r] of resolved.entries()) {
-        if (r.status === "fulfilled") items.push(r.value);
+        if (r.status === "fulfilled") recipes.push(r.value);
         else result.errors.push({index:i+n, message:r.reason.message});
       }
-      if (items.length) {
-        const added = await addItems(items, {qualityHeight:message.height}, tab, null, {skipSaved, previousGroups});
-        result.queued += added.ids.length;
-        result.skipped += added.skipped || 0; result.active += added.active || 0;
-      }
     }
+    const added = await jobs.add(recipes, batch);
+    result.queued = added.ids.length; result.skipped = added.skipped; result.active = added.active;
     return result;
   }
   if (type === "SAVE_CLIPS") {
