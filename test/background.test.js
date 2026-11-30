@@ -21,7 +21,8 @@ test("main-frame response metadata and early transfer updates survive worker eve
     storage: {local, session, onChanged: event("storage")}, action: {setBadgeText: async () => {}},
     commands: {onCommand: event("command")},
     tabs: {onRemoved: event("remove")}, webRequest: {onHeadersReceived: event("headers")},
-    webNavigation: {onCommitted: event("navigate"), onHistoryStateUpdated: event("history")},
+    webNavigation: {onCommitted: event("navigate"), onHistoryStateUpdated: event("history"),
+      getFrame: async () => ({documentId:"embedded-document"})},
     downloads: {onChanged: event("download")}, contextMenus: {onClicked: event("menu")}
   };
   try {
@@ -35,6 +36,15 @@ test("main-frame response metadata and early transfer updates survive worker eve
     assert.equal(state.items.length, 1);
     assert.equal(state.items[0].bytes, 4242);
     assert.equal(state.items[0].ext, "webm");
+
+    // Firefox identifies the current frame document without a documentLifecycle field.
+    const embedded = "https://example.test/embed.mp4";
+    const discovery = await new Promise(resolve => events.message(
+      {type:"DISCOVER", items:[{url:embedded}]},
+      {id:chrome.runtime.id, tab:{id:7}, frameId:4, documentId:"embedded-document", url:"https://example.test/player"}, resolve
+    ));
+    assert.equal(discovery.ok, true);
+    assert.ok((await session.get("media:7"))["media:7"].items.some(item => item.url === embedded));
 
     await local.set({jobs: [{id: "queued", kind: "hls", status: "preparing", progress: 0}]});
     const activity = {phase: "fetching", completed: 0, total: 1004, bytes: 24000};

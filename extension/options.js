@@ -1,4 +1,6 @@
+import {extensionApi} from "./platform.js";
 import { formats, formatLabels, heights, normalizeSettings, readSettings } from "./preferences.js";
+const api = extensionApi();
 const $ = id => document.getElementById(id);
 const options = (select, entries) => { for (const [value,label] of entries) select.add(new Option(label, value)); };
 const fmt = formats.map(f => [f,formatLabels[f]]);
@@ -71,10 +73,10 @@ $("preferences").onsubmit = async event => {
       includeSubtitles:$("embed").checked, restartStreams:$("restart-streams").checked, history:$("history").checked, historyLimit:$("history-limit").value,
       notifications:$("notifications").checked, contextMenu:$("context-menu").checked, width:$("popup-width").value, textSize:$("text-size").value,
       saveAs:$("save-as").checked, theme:$("theme").value, sort:$("sort").value, rules});
-    if (preferences.notifications && !await chrome.permissions.request({permissions:["notifications"]})) {
+    if (preferences.notifications && !await api.permissions.request({permissions:["notifications"]})) {
       $("notifications").checked = false; preferences.notifications = false;
     }
-    await chrome.storage.local.set({preferences});
+    await api.storage.local.set({preferences});
     feedback("Settings saved.");
   } catch (error) { feedback(error.message, true); }
 };

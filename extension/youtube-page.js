@@ -1,4 +1,5 @@
 (() => {
+  const api = globalThis.browser ?? globalThis.chrome;
   if (window !== top || !/^(?:(?:www|m|music)\.)?youtube\.com$/.test(location.hostname)) return;
   const key = Symbol.for("reelcatch.youtubePlayer");
   if (globalThis[key]) { globalThis[key](); return; }
@@ -17,13 +18,13 @@
   let scheduled, closePreview;
   function discover() {
     clearTimeout(scheduled);
-    if (watchId()) scheduled = setTimeout(() => chrome.runtime.sendMessage({type:"YOUTUBE_MEDIA"}).catch(() => {}), 120);
+    if (watchId()) scheduled = setTimeout(() => api.runtime.sendMessage({type:"YOUTUBE_MEDIA"}).catch(() => {}), 120);
   }
   document.addEventListener("yt-navigate-finish", discover);
   document.addEventListener("loadedmetadata", e => { if (e.target === currentVideo(watchId())) discover(); }, true);
-  chrome.runtime.onMessage.addListener(m => { if (m?.type === "RESCAN") discover(); });
-  chrome.runtime.onConnect.addListener(port => {
-    if (port.name !== "reelcatch-youtube-preview" || port.sender?.id !== chrome.runtime.id) return;
+  api.runtime.onMessage.addListener(m => { if (m?.type === "RESCAN") discover(); });
+  api.runtime.onConnect.addListener(port => {
+    if (port.name !== "reelcatch-youtube-preview" || port.sender?.id !== api.runtime.id) return;
     closePreview?.();
     const canvas = document.createElement("canvas");
     const context = canvas.getContext("2d", {alpha:false});

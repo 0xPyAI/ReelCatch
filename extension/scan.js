@@ -1,4 +1,5 @@
 (() => {
+  const api = globalThis.browser ?? globalThis.chrome;
   const installKey = Symbol.for('reelcatch.mediaScanner');
   if (globalThis[installKey]) {
     globalThis[installKey]();
@@ -238,7 +239,7 @@
       for (let i = 0; i < items.length || (i === 0 && pageChanged); i += 32) {
         const message = { type: 'DISCOVER', items: items.slice(i, i + 32) };
         if (i === 0 && pageChanged) message.pageCaptions = pageCaptions;
-        await chrome.runtime.sendMessage(message);
+        await api.runtime.sendMessage(message);
       }
     } catch {
       // The document may survive an extension reload. A rescan can submit fresh results.
@@ -302,7 +303,7 @@
   window.addEventListener('pageshow', event => {
     if (event.persisted) { seen.clear(); enqueue(document); }
   });
-  chrome.runtime.onMessage.addListener((message, _sender, reply) => {
+  api.runtime.onMessage.addListener((message, _sender, reply) => {
     if (message?.type === 'PLAYLIST_ENTRIES') {
       const entries = [];
       if (/^(?:(?:www|m|music)\.)?youtube\.com$/i.test(location.hostname) && new URL(location.href).searchParams.has('list')) {

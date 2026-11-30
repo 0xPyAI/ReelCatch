@@ -1,3 +1,4 @@
+import {extensionApi} from "./platform.js";
 import {attachPreview} from "./preview-source.js";
 import {previewSources} from "./catalog.js";
 
@@ -161,7 +162,7 @@ export function createPreviews(getArtwork, notify, connectPage, clips) {
         release();
         void tryNext();
       }
-      port.onDisconnect.addListener(() => { void chrome.runtime.lastError; fallback(); });
+      port.onDisconnect.addListener(() => { void extensionApi().runtime.lastError; fallback(); });
       deadline = setTimeout(fallback, 3000);
       frame();
     }
@@ -171,7 +172,7 @@ export function createPreviews(getArtwork, notify, connectPage, clips) {
         try { pagePreview(); return; } catch { triedPage = true; }
       }
       const item = candidates[0];
-      if (!item) { stop(); if (!current.hover) notify("Brave couldn’t play this preview."); return; }
+      if (!item) { stop(); if (!current.hover) notify("This browser couldn’t play this preview."); return; }
       tried.add(item.url);
       const attempt = new AbortController(), signal = AbortSignal.any([owner.signal, attempt.signal]);
       const media = mediaElement(item, full);

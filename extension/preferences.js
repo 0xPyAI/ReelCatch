@@ -1,3 +1,4 @@
+import {extensionApi} from "./platform.js";
 import { safeFilename } from "./discovery.js";
 
 export const formats = ["source", "mp4", "mkv", "webm", "m4a", "mp3"];
@@ -54,7 +55,7 @@ export function normalizeSettings(input = {}) {
 }
 
 export async function readSettings() {
-  return normalizeSettings((await chrome.storage.local.get("preferences")).preferences || {});
+  return normalizeSettings((await extensionApi().storage.local.get("preferences")).preferences || {});
 }
 
 export function siteSettings(settings, host) {

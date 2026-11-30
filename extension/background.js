@@ -1,3 +1,4 @@
+import {extensionApi, hasOffscreenDocument} from "./platform.js";
 import { classifyMedia, fromResponse } from "./discovery.js";
 import { defaultTitle, downloadPath, hostOf, normalizeOptions, outputDetails, readSettings, siteSettings } from "./preferences.js";
 import {outputKey} from "./output-key.js";
@@ -7,9 +8,13 @@ import { mediaRequest, sessionFor } from "./media-request.js";
 import { availableQualities, downloadSource, mediaCatalog, signedResource, xMediaSource } from "./catalog.js";
 import {publishedYoutubeMedia, youtubeMediaSource, youtubeVideoId} from "./youtube.js";
 
+const api = extensionApi();
+const action = api.action ?? api.browserAction;
+const backgroundPage = Boolean(api.runtime.getManifest?.().background?.page);
+let pageEngine;
 const httpPages = ["http://*/*", "https://*/*"];
-const panelUrl = chrome.runtime.getURL("panel.html");
-const workerUrl = chrome.runtime.getURL("offscreen.html");
+const panelUrl = api.runtime.getURL("panel.html");
+const workerUrl = api.runtime.getURL("offscreen.html");
 const queues = new Map();
 const upcomingMedia = new Map();
 let creatingDocument;
@@ -37,18 +42,18 @@ function mediaUrl(value) {
 const catalogKey = id => "media:" + id;
 async function readCatalog(id) {
   const key = catalogKey(id);
-  return (await chrome.storage.session.get(key))[key] || {items: []};
+  return (await api.storage.session.get(key))[key] || {items: []};
 }
 
 function catalogFor(state) { return mediaCatalog(state.items, state.pageUrl, state.documentId); }
 
 async function updateBadge(id, state) {
   const count = catalogFor(state).items.length;
-  await chrome.action.setBadgeText({tabId: id, text: count ? String(count) : ""}).catch(() => {});
+  await action.setBadgeText({tabId: id, text: count ? String(count) : ""}).catch(() => {});
 }
 
 async function storeCatalog(id, state) {
-  await chrome.storage.session.set({[catalogKey(id)]: state});
+  await api.storage.session.set({[catalogKey(id)]: state});
   await updateBadge(id, state);
 }
 
@@ -108,8 +113,8 @@ function record(id, items, source, pageCaptions) {
     if (source.timeStamp && state.since && source.timeStamp < state.since) return;
     if (source.frameId === 0 && source.documentId && state.documentId && source.documentId !== state.documentId) return;
     if (source.frameId > 0 && source.documentId) {
-      const frame = await chrome.webNavigation.getFrame({tabId: id, frameId: source.frameId}).catch(() => null);
-      if (!frame || frame.documentId !== source.documentId || frame.documentLifecycle !== "active") return;
+      const frame = await api.webNavigation.getFrame({tabId: id, frameId: source.frameId}).catch(() => null);
+      if (!frame || frame.documentId !== source.documentId || (frame.documentLifecycle && frame.documentLifecycle !== "active")) return;
     }
     let changed = false;
     const frame = source.documentId || ("frame-" + (source.frameId || 0));
@@ -143,13 +148,13 @@ function navigate(details, sameDocument) {
   }).catch(console.error);
 }
 
-chrome.webNavigation.onCommitted.addListener(d => navigate(d, false));
-chrome.webNavigation.onHistoryStateUpdated.addListener(d => navigate(d, true));
-chrome.tabs.onRemoved.addListener(id => {
+api.webNavigation.onCommitted.addListener(d => navigate(d, false));
+api.webNavigation.onHistoryStateUpdated.addListener(d => navigate(d, true));
+api.tabs.onRemoved.addListener(id => {
   upcomingMedia.delete(id);
-  inOrder(catalogKey(id), () => chrome.storage.session.remove(catalogKey(id))).catch(console.error);
+  inOrder(catalogKey(id), () => api.storage.session.remove(catalogKey(id))).catch(console.error);
 });
-chrome.webRequest.onHeadersReceived.addListener(details => {
+api.webRequest.onHeadersReceived.addListener(details => {
   if (details.tabId < 0 || details.method !== "GET" || details.documentLifecycle && details.documentLifecycle !== "active") return;
   const item = fromResponse(details);
   if (details.type === "main_frame") {
@@ -162,11 +167,11 @@ chrome.webRequest.onHeadersReceived.addListener(details => {
 
 async function rescan(id) {
   try {
-    await chrome.tabs.sendMessage(id, {type: "RESCAN"});
+    await api.tabs.sendMessage(id, {type: "RESCAN"});
   } catch {
     // A tab may predate installation, so it has no registered scanner yet.
     const target = {tabId: id, allFrames: true};
-    await chrome.scripting.executeScript({target, files: ["youtube-page.js","scan.js"]});
+    await api.scripting.executeScript({target, files: ["youtube-page.js","scan.js"]});
   }
 }
 
@@ -174,7 +179,7 @@ async function readYoutube(sender) {
   const expected = youtubeVideoId(sender.tab.url || sender.url);
   if (!expected || sender.frameId !== 0) return;
   const target = sender.documentId ? {tabId:sender.tab.id,documentIds:[sender.documentId]} : {tabId:sender.tab.id,frameIds:[0]};
-  const [page] = await chrome.scripting.executeScript({target,world:"MAIN",func:publishedYoutubeMedia,args:[expected]});
+  const [page] = await api.scripting.executeScript({target,world:"MAIN",func:publishedYoutubeMedia,args:[expected]});
   const items = (page?.result || []).filter(item => youtubeMediaSource(item.url)?.asset)
     .map(item => ({...item,youtubeId:expected}));
   if (items.length) await record(sender.tab.id, items, sender);
@@ -200,7 +205,7 @@ async function pageArtwork(tabId, itemId) {
   const target = frame.startsWith("frame-") ? {frameId: Number(frame.slice(6))} : {documentId: frame};
   const soleStream = item.kind !== "file" && !catalog.items.some(source =>
     source.id !== item.id && source.kind !== "file" && (source.frame || "frame-0") === frame);
-  const result = await chrome.tabs.sendMessage(tabId, {type: "PREVIEW_ART", url: item.url, soleStream}, target).catch(() => null);
+  const result = await api.tabs.sendMessage(tabId, {type: "PREVIEW_ART", url: item.url, soleStream}, target).catch(() => null);
   return (Array.isArray(result?.pictures) ? result.pictures : []).slice(0, 3).map(art => {
     if (typeof art === "string" && art.length < 120000 && /^data:image\/(?:jpeg|png|webp|avif);base64,[a-z0-9+/]+=*$/i.test(art)) return art;
     return mediaUrl(art);
@@ -210,9 +215,8 @@ async function pageArtwork(tabId, itemId) {
 async function ensureOffscreen() {
   if (creatingDocument) return creatingDocument;
   creatingDocument = (async () => {
-    const contexts = await chrome.runtime.getContexts({contextTypes: ["OFFSCREEN_DOCUMENT"], documentUrls: [workerUrl]});
-    if (!contexts.length) {
-      await chrome.offscreen.createDocument({
+    if (!await hasOffscreenDocument(api)) {
+      await api.offscreen.createDocument({
         url: "offscreen.html", reasons: ["BLOBS"],
         justification: "Write video streams to a local file and keep its download URL alive until the browser finishes saving it."
       });
@@ -222,21 +226,29 @@ async function ensureOffscreen() {
 }
 
 async function engine(message) {
+  if (backgroundPage) {
+    pageEngine ??= import("./media-engine.js");
+    return (await pageEngine).handleMedia(message, event => jobs.fromEngine(event));
+  }
   await ensureOffscreen();
-  const result = await chrome.runtime.sendMessage({target: "engine", ...message});
+  const result = await api.runtime.sendMessage({target: "engine", ...message});
   if (!result?.ok) throw new Error(result?.error || "The stream processor is unavailable.");
   return result.data;
 }
 
 async function release(id) {
-  await chrome.runtime.sendMessage({target: "engine", action: "release", id}).catch(() => {});
+  if (backgroundPage) {
+    if (pageEngine) await engine({action:"release", id});
+    return;
+  }
+  await api.runtime.sendMessage({target: "engine", action: "release", id}).catch(() => {});
 }
-const privateContext = chrome.extension?.inIncognitoContext === true;
-const jobs = createJobs(engine, release, privateContext);
-chrome.downloads.onChanged.addListener(delta => jobs.nativeChanged(delta).catch(console.error));
+const privateContext = api.extension?.inIncognitoContext === true;
+const jobs = createJobs(engine, release, privateContext, () => backgroundPage ? Boolean(pageEngine) : hasOffscreenDocument(api));
+api.downloads.onChanged.addListener(delta => jobs.nativeChanged(delta).catch(console.error));
 
 async function pageContext(tabId) {
-  return Number.isInteger(tabId) ? chrome.tabs.get(tabId).catch(() => ({})) : {};
+  return Number.isInteger(tabId) ? api.tabs.get(tabId).catch(() => ({})) : {};
 }
 
 async function makeRecipe(card, input, settings, tab, pageText, batch) {
@@ -285,7 +297,7 @@ async function addItems(items, options, tab, perItem, batch) {
   const matches = new Map(), recipes = [];
   function pageText(selector) {
     if (!matches.has(selector)) {
-      const lookup = chrome.scripting.executeScript({target: {tabId: tab.id},
+      const lookup = api.scripting.executeScript({target: {tabId: tab.id},
         func: value => document.querySelector(value)?.textContent?.trim().slice(0, 230) || "", args: [selector]});
       matches.set(selector, lookup.then(results => results[0]?.result || "").catch(() => ""));
     }
@@ -356,7 +368,7 @@ async function fromPanel(message) {
     return addItems(items, message.options || {}, {incognito: tab.incognito});
   }
   if (type === "PLAYLIST_ENTRIES") {
-    const links = await chrome.tabs.sendMessage(tabId, {type:"PLAYLIST_ENTRIES"}, {frameId:0}).catch(() => []);
+    const links = await api.tabs.sendMessage(tabId, {type:"PLAYLIST_ENTRIES"}, {frameId:0}).catch(() => []);
     if (Array.isArray(links) && links.length) return links.filter(e => youtubeVideoId(e.url));
     return catalogFor(await readCatalog(tabId)).items.map(item => ({itemId:item.id, title:item.title || item.filename, url:item.url}));
   }
@@ -432,8 +444,8 @@ async function fromPanel(message) {
   throw new Error("Unknown panel action.");
 }
 
-chrome.runtime.onMessage.addListener((message, sender, respond) => {
-  if (!message || message.target === "engine" || sender.id !== chrome.runtime.id) return false;
+api.runtime.onMessage.addListener((message, sender, respond) => {
+  if (!message || message.target === "engine" || sender.id !== api.runtime.id) return false;
   let work;
   if (message.type === "YOUTUBE_MEDIA" && sender.tab) {
     work = readYoutube(sender);
@@ -452,16 +464,15 @@ chrome.runtime.onMessage.addListener((message, sender, respond) => {
   return true;
 });
 
-function contextMenu(enabled) {
-  chrome.contextMenus.removeAll(() => {
-    if (enabled) chrome.contextMenus.create({id: "save-media", title: "Download with ReelCatch", contexts: ["video", "audio"], documentUrlPatterns: httpPages});
-  });
+async function contextMenu(enabled) {
+  await api.contextMenus.removeAll();
+  if (enabled) api.contextMenus.create({id:"save-media", title:"Download with ReelCatch", contexts:["video","audio"], documentUrlPatterns:httpPages});
 }
-chrome.runtime.onInstalled.addListener(async () => {
-  chrome.action.setBadgeBackgroundColor({color: "#246351"});
-  if (!privateContext) contextMenu((await readSettings()).contextMenu);
+api.runtime.onInstalled.addListener(async () => {
+  action.setBadgeBackgroundColor({color: "#246351"});
+  if (!privateContext) await contextMenu((await readSettings()).contextMenu);
 });
-chrome.contextMenus.onClicked.addListener((info, tab) => {
+api.contextMenus.onClicked.addListener((info, tab) => {
   if (info.menuItemId !== "save-media" || tab?.id == null) return;
   (async () => {
     const source = mediaUrl(info.srcUrl);
@@ -473,29 +484,29 @@ chrome.contextMenus.onClicked.addListener((info, tab) => {
       if (format) [item] = mediaCatalog([{id: crypto.randomUUID(), url: source, ...format}]).items;
     }
     if (item) await addItems([item], {}, tab);
-    else await chrome.action.openPopup();
+    else await action.openPopup();
   })().catch(console.error);
 });
 
-chrome.storage.onChanged.addListener((changes, area) => {
+api.storage.onChanged.addListener((changes, area) => {
   if (area !== "local" || !changes.preferences) return;
   if (!privateContext) {
-    if (changes.preferences.oldValue?.contextMenu !== changes.preferences.newValue?.contextMenu) contextMenu(changes.preferences.newValue?.contextMenu !== false);
+    if (changes.preferences.oldValue?.contextMenu !== changes.preferences.newValue?.contextMenu) contextMenu(changes.preferences.newValue?.contextMenu !== false).catch(console.error);
     if (changes.preferences.newValue?.history === false) jobs.forgetHistory().catch(console.error);
     else if (changes.preferences.oldValue?.restartStreams && !changes.preferences.newValue?.restartStreams) jobs.stopRecovery().catch(console.error);
   }
   void jobs.pump();
 });
 
-chrome.commands.onCommand.addListener(async (command, tab) => {
+api.commands.onCommand.addListener(async (command, tab) => {
   if (command !== "save-first" || tab?.id == null) return;
   try {
     const {items} = catalogFor(await readCatalog(tab.id));
     const first = items.find(i => i.kind === "hls" || i.kind === "dash") || items[0];
     if (first) await addItems([await getItem(tab.id, first.id)], {}, tab);
-    else await chrome.action.openPopup();
+    else await action.openPopup();
   } catch (error) { console.error(error); }
 });
 // The listener wakes the worker on a clean browser launch even with no restored media tab.
-chrome.runtime.onStartup?.addListener(() => {});
+api.runtime.onStartup?.addListener(() => {});
 jobs.recover().catch(console.error);

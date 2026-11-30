@@ -1,12 +1,22 @@
-# ReelCatch Video Downloader for Brave
+# ReelCatch Video Downloader for Chromium and Firefox
 
-ReelCatch 2.2 is free for everyone. Every download, preview, recording, conversion and subtitle feature runs locally and is available without an account or subscription. There is no download allowance, cooldown or fixed batch size.
+ReelCatch 2.3 is free for everyone. Every download, preview, recording, conversion and subtitle feature runs locally and is available without an account or subscription. There is no download allowance, cooldown or fixed batch size.
 
 ## Install or update
 
-1. Open [brave://extensions/](brave://extensions/) and enable **Developer mode**.
-2. For a first install, click **Load unpacked** and select [C:\Users\aswathvanan\brave-video-downloader\extension](C:/Users/aswathvanan/brave-video-downloader/extension).
-3. For an existing install, finish or cancel any active transfer before clicking **Reload** on the ReelCatch card. Refresh the video page.
+The release includes a Chromium ZIP and a Firefox XPI. To recreate the packages from a source checkout, run `npm ci` and `npm run build` in the project root.
+
+### Chromium desktop
+
+1. Open the extensions page in your browser and enable **Developer mode**. [brave://extensions/](brave://extensions/) · [chrome://extensions/](chrome://extensions/) · [edge://extensions/](edge://extensions/)
+2. Choose **Load unpacked** and select [C:\Users\aswathvanan\brave-video-downloader\extension](C:/Users/aswathvanan/brave-video-downloader/extension). To install from the ZIP on another computer, extract it first and select the folder containing the manifest. [C:\Users\aswathvanan\brave-video-downloader\dist\reelcatch-chromium-2.3.0.zip](C:/Users/aswathvanan/brave-video-downloader/dist/reelcatch-chromium-2.3.0.zip)
+3. To update an existing install, finish active transfers, click **Reload** on the ReelCatch card, then refresh the video page.
+
+### Firefox desktop
+
+1. Open [about:debugging#/runtime/this-firefox](about:debugging#/runtime/this-firefox) and choose **Load Temporary Add-on**.
+2. Select [C:\Users\aswathvanan\brave-video-downloader\dist\reelcatch-firefox-2.3.0.xpi](C:/Users/aswathvanan/brave-video-downloader/dist/reelcatch-firefox-2.3.0.xpi), then refresh the video page. Firefox removes a temporary installation on restart. Permanent installation in standard Firefox requires a Mozilla-signed XPI. [https://extensionworkshop.com/documentation/develop/temporary-installation-in-firefox/](https://extensionworkshop.com/documentation/develop/temporary-installation-in-firefox/)
+3. Use the toolbar popup or open ReelCatch in the Firefox sidebar. The Firefox build runs in regular windows only. Firefox shares extension background state across regular and private windows, so ReelCatch disables private-window access to keep media links and download history separate. [https://developer.mozilla.org/en-US/docs/Mozilla/Add-ons/WebExtensions/manifest.json/incognito](https://developer.mozilla.org/en-US/docs/Mozilla/Add-ons/WebExtensions/manifest.json/incognito)
 
 ## Work with media
 
@@ -25,29 +35,32 @@ ReelCatch 2.2 is free for everyone. Every download, preview, recording, conversi
 | Manage a long download | **Downloads** shows segments, bytes, rate and estimated time remaining. **Pause** and **Resume** control on-demand transfers. To continue after a browser restart, turn on **Settings → Resume unfinished HLS and DASH downloads after a restart** with history enabled before starting the download. |
 | Organize files | Edit the filename in **Options**, enable **Ask where to save**, or use per-site subfolders and filename templates in **Settings**. **More actions** can reopen the source, copy details, open the saved file, or delete it after confirmation. |
 
-Subfolders are relative to Brave’s Downloads directory. A filename template can use a title, site, date, time, format, quality label, or text matched by a site-specific CSS selector. Settings can be exported and imported as JSON.
+Subfolders are relative to the browser’s Downloads directory. A filename template can use a title, site, date, time, format, quality label, or text matched by a site-specific CSS selector. Settings can be exported and imported as JSON.
 
 ## Compatibility and local data
+
+ReelCatch 2.3.0 was tested on Windows with Brave 1.100, Chrome 158, Edge 158 and Firefox 161. In all four browsers, the tests verified hover playback, a 540p selection from a multi-quality playlist, MP3 audio at 192 kbps, and direct MP4, HLS and DASH downloads. Queued streams finished after the panel closed. The saved direct file matched the source byte for byte.
 
 - The thumbnail can come from a video poster, the image attached to a media link, publisher-supplied metadata, or a frame from the matching video. When artwork is missing, visible video tiles can briefly read the source to draw a still. Generated frames stay in the open panel. Direct, HLS and DASH previews depend on browser codec support and source availability.
 - HLS supports finished MPEG-TS and fragmented MP4 playlists, separate audio renditions, byte ranges, and standard AES-128 identity keys delivered by the source. Live recording needs complete segments. DASH supports static, single-period MP4 representations, including separate video and audio.
 - Caption sources include HTML text tracks, HLS WebVTT, and supported DASH WebVTT and TTML tracks. Source captions must be available as text. Live captions, image-based subtitles, and closed captions painted into the video are outside the current capture path.
-- Container changes copy compatible tracks and use available browser codecs where conversion is needed. MP3 and AAC software encoders ship in the extension. Video transcoding availability depends on Brave and the machine. An existing subtitle inside a source file is preserved by an original-file download. When converting, select an available text track to include it.
+- Container changes copy compatible tracks and use available browser codecs where conversion is needed. MP3 and AAC software encoders ship in the extension. Video transcoding availability depends on the browser and the machine. An existing subtitle inside a source file is preserved by an original-file download. When converting, select an available text track to include it.
 - Stream fetches are anonymous by default. An optional site rule uses the regular browser session when the detected media and page share the same HTTPS origin. Other origins stay anonymous. ReelCatch does not read cookies or replay custom authorization headers. Browser cookie policy still applies. DRM license processing is outside the supported formats.
 - Source links are session-only by default. Opting into restart recovery keeps the unfinished stream’s source links and completed media parts on this device until the download ends. The saved manifest must still be reachable. ReelCatch reads the current manifest and reuses completed responses for the same manifest, URL and byte range. Live recordings, private windows and history-off jobs use session-only processing.
-- History can retain filenames, status and a fingerprint of the chosen output. Brave maintains its own download history. Saved-file detection needs the matching history entry and a file the browser still lists as present.
-- Saving, converting and checkpointing large streams needs temporary local disk space. Keep Brave open during live recording. Interrupted output assembly starts again from available media parts when restart recovery is enabled.
+- History can retain filenames, status and a fingerprint of the chosen output. The browser maintains its own download history. Saved-file detection needs the matching history entry and a file the browser still lists as present.
+- Saving, converting and checkpointing large streams needs temporary local disk space. Keep the browser open during live recording. Interrupted output assembly starts again from available media parts when restart recovery is enabled.
 
 The comparison with Video DownloadHelper and the ranked feature suggestions are in [C:\Users\aswathvanan\brave-video-downloader\FEATURES.md](C:/Users/aswathvanan/brave-video-downloader/FEATURES.md).
 
 ## Development
 
-The extension folder includes the runtime dependencies. To reproduce the bundled libraries and run the test suite from the project root, use the commands below. FFmpeg and FFprobe enable the media integration tests.
+The extension folder includes the runtime dependencies. From the project root, run the commands below to reproduce the bundled libraries, run the tests, and build both browser packages. FFmpeg and FFprobe enable the media integration tests.
 
 ~~~sh
 npm ci
 npm run vendor
 npm test
+npm run build
 ~~~
 
 The pinned media toolkit and optional software encoders include source references and license notices in [C:\Users\aswathvanan\brave-video-downloader\extension\vendor](C:/Users/aswathvanan/brave-video-downloader/extension/vendor).

@@ -1,3 +1,4 @@
+import {extensionApi, openSidePanel} from "./platform.js";
 import { hostOf, normalizeSettings, readSettings, siteSettings } from "./preferences.js";
 import {createClipEditor} from "./clip-editor.js";
 import {setupPlaylist} from "./panel-playlist.js";
@@ -6,15 +7,16 @@ import { createPreviews } from "./previews.js";
 import { mediaCatalog } from "./catalog.js";
 import { createQualityPicker, renderQualitySelect } from "./quality.js";
 
+const api = extensionApi();
 const $ = id => document.getElementById(id);
 const isSide = new URLSearchParams(location.search).get("view") === "side";
 document.documentElement.classList.toggle("side", isSide);
-$("side").hidden = isSide || !chrome.sidePanel?.open;
+$("side").hidden = isSide || !(api.sidePanel?.open || api.sidebarAction?.open);
 let settings = normalizeSettings(), selecting = false, canOpenFiles = false, deleteTarget;
 const selected = new Set();
 const mediaRows = new Map();
 const previews = createPreviews(id => send("PREVIEW_ART", {itemId:id}), notify,
-  () => chrome.tabs.connect(tab.id, {name:"reelcatch-youtube-preview",frameId:0}),
+  () => api.tabs.connect(tab.id, {name:"reelcatch-youtube-preview",frameId:0}),
   createClipEditor((tile, clips) => send("SAVE_CLIPS", {itemId:tile.item.id, options:tile.quality.downloadOptions(), clips})));
 const dialogs = setupDialogs(send, () => show("jobs"), id => mediaRows.get(id)?.preview.open(), notify, async id => {
   await send("RESCAN_TAB", {fresh:true}); await refreshMedia();
@@ -34,7 +36,7 @@ function el(tag, cls, text) {
 }
 
 async function send(type, data = {}) {
-  const response = await chrome.runtime.sendMessage({type, tabId: tab?.id, ...data});
+  const response = await api.runtime.sendMessage({type, tabId: tab?.id, ...data});
   if (!response?.ok) throw new Error(response?.error || "Reopen ReelCatch to reconnect.");
   return response.data;
 }
@@ -213,11 +215,11 @@ function createJobRow(job) {
   const more = el("details","job-tools"), extras = el("div","actions");
   const open = button("Open file","secondary", async () => {
     if (!canOpenFiles) {
-      canOpenFiles = await chrome.permissions.request({permissions:["downloads.open"]});
+      canOpenFiles = await api.permissions.request({permissions:["downloads.open"]});
       if (canOpenFiles) notify("Permission granted. Click Open file to play it.");
       return;
     }
-    await chrome.downloads.open(row.current.downloadId);
+    await api.downloads.open(row.current.downloadId);
   });
   const source = button("Source page","secondary",() => send("SOURCE_PAGE",{id:job.id}));
   const again = button("Download again","secondary",() => send("RETRY",{id:job.id}));
@@ -333,7 +335,7 @@ async function refreshJobs() {
 async function refreshMedia() {
   const version = ++listRevision;
   const key = "media:" + tab?.id;
-  const state = tab?.id != null ? (await chrome.storage.session.get(key))[key] : null;
+  const state = tab?.id != null ? (await api.storage.session.get(key))[key] : null;
   if (version === listRevision) { list = mediaCatalog(state?.items || [], tab?.url, state?.documentId).items; renderMedia(); }
 }
 
@@ -351,8 +353,8 @@ function show(section) {
 let tabRevision = 0;
 async function updateTab() {
   const version = ++tabRevision;
-  const [next] = await chrome.tabs.query({active: true, windowId});
-  if (tab && next?.url?.startsWith(chrome.runtime.getURL("panel.html"))) return;
+  const [next] = await api.tabs.query({active: true, windowId});
+  if (tab && next?.url?.startsWith(api.runtime.getURL("panel.html"))) return;
   if (version !== tabRevision) return;
   const changed = next?.id !== tab?.id || next?.url !== tab?.url;
   tab = next;
@@ -363,13 +365,13 @@ async function updateTab() {
   if (changed && supported) send("RESCAN_TAB").catch(() => {});
 }
 
-$("settings").onclick = () => chrome.runtime.openOptionsPage().catch(err => notify(err.message));
+$("settings").onclick = () => api.runtime.openOptionsPage().catch(err => notify(err.message));
 $("delete-form").onsubmit = async e => {
   e.preventDefault();
   try { await send("DELETE_FILE",{id:deleteTarget}); $("delete-dialog").close(); notify("Downloaded file deleted."); }
   catch (error) { $("delete-dialog").close(); notify(error.message); }
 };
-$("open-folder").onclick = () => { try { chrome.downloads.showDefaultFolder(); } catch (e) { notify(e.message); } };
+$("open-folder").onclick = () => { try { api.downloads.showDefaultFolder(); } catch (e) { notify(e.message); } };
 $("clear-jobs").onclick = () => send("CLEAR_HISTORY").catch(err => notify(err.message));
 $("select-mode").onclick = () => { selecting = !selecting; selected.clear(); renderMedia(); };
 $("select-all").onclick = () => { for (const item of list) selected.add(item.id); renderMedia(); };
@@ -393,9 +395,9 @@ $("scan").onclick = async () => {
   finally { $("scan").disabled = false; }
 };
 $("side").onclick = () => {
-  chrome.sidePanel.open({windowId}).then(() => window.close()).catch(err => notify(err.message));
+  openSidePanel(api, windowId).then(() => window.close()).catch(err => notify(err.message));
 };
-chrome.storage.onChanged.addListener((changes, area) => {
+api.storage.onChanged.addListener((changes, area) => {
   const catalog = area === "session" && changes["media:" + tab?.id];
   if (catalog) {
     listRevision++;
@@ -406,15 +408,15 @@ chrome.storage.onChanged.addListener((changes, area) => {
     settings = normalizeSettings(changes.preferences.newValue || {});
     appearance(); renderMedia();
   }
-  const privateContext = chrome.extension?.inIncognitoContext === true;
+  const privateContext = api.extension?.inIncognitoContext === true;
   if ((area === "local" && !privateContext && changes.jobs) || (area === "session" && changes[privateContext ? "privateJobs" : "ephemeralJobs"])) {
     refreshJobs().catch(err => notify(err.message));
   }
 });
-chrome.tabs.onActivated.addListener(info => {
+api.tabs.onActivated.addListener(info => {
   if (info.windowId === windowId) updateTab().catch(err => notify(err.message));
 });
-chrome.tabs.onUpdated.addListener((id, info) => {
+api.tabs.onUpdated.addListener((id, info) => {
   if (id === tab?.id && info.url) updateTab().catch(err => notify(err.message));
 });
 setInterval(() => {
@@ -426,7 +428,7 @@ setInterval(() => {
 try {
   settings = await readSettings();
   appearance();
-  canOpenFiles = await chrome.permissions?.contains({permissions:["downloads.open"]}) || false;
-  windowId = (await chrome.windows.getCurrent()).id;
+  canOpenFiles = await api.permissions?.contains({permissions:["downloads.open"]}) || false;
+  windowId = (await api.windows.getCurrent()).id;
   await Promise.all([updateTab(), refreshJobs()]);
 } catch (error) { notify(error.message); }

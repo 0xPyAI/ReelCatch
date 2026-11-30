@@ -1,9 +1,10 @@
 {
-  "name": "reelcatch-for-brave",
-  "version": "2.2.0",
+  "name": "reelcatch-video-downloader",
+  "version": "2.3.0",
   "private": true,
   "type": "module",
   "scripts": {
+    "build": "node scripts/build-browsers.mjs",
     "vendor": "node scripts/vendor.mjs && node scripts/vendor-codecs.mjs",
     "test": "node --test"
   },
@@ -11,6 +12,7 @@
     "@mediabunny/aac-encoder": "1.66.5",
     "@mediabunny/mp3-encoder": "1.66.5",
     "@xmldom/xmldom": "0.9.12",
+    "fflate": "0.8.3",
     "mediabunny": "1.66.5",
     "shaka-player": "5.3.6"
   }
