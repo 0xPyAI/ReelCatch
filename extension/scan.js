@@ -6,14 +6,18 @@
     return;
   }
 
+  const instagram = /^(?:(?:www|m)\.)?instagram\.com$/i.test(location.hostname);
   const selector = ['video', 'audio', 'source', 'track', 'a[href]', 'meta[property^="og:video" i]', 'meta[property^="og:audio" i]',
     'meta[name^="twitter:player:stream" i]', 'meta[property^="twitter:player:stream" i]',
-    'script[type="application/ld+json" i]', 'link[rel~="preload" i][as="video" i]', 'link[rel~="preload" i][as="audio" i]'].join(',');
+    'script[type="application/ld+json" i]', 'link[rel~="preload" i][as="video" i]', 'link[rel~="preload" i][as="audio" i]',
+    ...(instagram ? ['script[type="application/json" i]'] : [])].join(',');
   const linkExtension = /\.(?:3g[2p]|aac|aiff?|asf|avi|flac|flv|m3u8|m4[av]|mk[av]|mov|mp[34deg]|mpeg|ogg|og[av]|opus|vob|wav|web[am]|wm[av])$/i;
   const mimeAliases = new Map(Object.entries({mp3: 'audio/mpeg', aac: 'audio/aac', flac: 'audio/flac', mov: 'video/quicktime',
     m3u8: 'application/vnd.apple.mpegurl', hls: 'application/vnd.apple.mpegurl', mpd: 'application/dash+xml', dash: 'application/dash+xml'}));
   const seen = new Map();
   const roots = new Set();
+  const timedMedia = new Map();
+  let resourceSince = 0, instagramDirty = instagram, instagramLookup = false;
   let timer;
   let lastPageCaptions = '[]';
 
@@ -207,16 +211,35 @@
       inspectMeta(element, changes);
     } else if (element.localName === 'link') {
       add(changes, mediaUrl(element.getAttribute('href')), {mime: element.type, title: element.title}, 1);
+    } else if (instagram && element.localName === 'script' && element.type.toLowerCase() === 'application/json') {
+      if (/"(?:video_dash_manifest|video_versions|video_url)"/.test(element.textContent)) instagramDirty = true;
     } else if (element.localName === 'script') {
       inspectSchema(element, changes, budget);
+    }
+  }
+
+  function visibleInstagramPermalink() {
+    for (const video of document.querySelectorAll('article video,[role="article"] video')) {
+      if (video.paused) continue;
+      const rect = video.getBoundingClientRect();
+      if (!rect.width || !rect.height || rect.bottom <= 0 || rect.top >= innerHeight || rect.right <= 0 || rect.left >= innerWidth) continue;
+      const article = video.closest('article,[role="article"]');
+      const dateLink = article.querySelector('time')?.closest('a[href]');
+      for (const a of [dateLink, ...article.querySelectorAll('a[href*="/reel/"],a[href*="/p/"]')]) {
+        const url = mediaUrl(a?.href);
+        if (url?.origin === location.origin && /\/(?:p|reel)\/[\w-]{5,64}\/?$/.test(url.pathname)) return url.href;
+      }
     }
   }
 
   async function flush() {
     clearTimeout(timer);
     timer = undefined;
+    checkPage();
     const changes = new Map();
     const budget = {characters: 1024 * 1024, nodes: 5000};
+    for (const {url, mime} of timedMedia.values()) add(changes, url, {mime}, 0);
+    timedMedia.clear();
     // An inserted container and its descendants can appear in the same mutation delivery.
     for (const root of roots) {
       if (!root.isConnected) continue;
@@ -230,6 +253,12 @@
     // The worker displays the newest entries first, so actual players should arrive last.
     const items = Array.from(changes.values()).sort((a, b) => Number(a.player) - Number(b.player)).map(entry => entry.item);
     try {
+      let instagramMessage;
+      if (instagramDirty) {
+        instagramMessage = {type:'INSTAGRAM_MEDIA', permalink:visibleInstagramPermalink(), lookup:instagramLookup};
+        instagramLookup = false;
+        instagramDirty = false;
+      }
       const players = document.querySelectorAll('video, audio');
       const only = players.length === 1 ? players[0] : null;
       const pageCaptions = only && (only.currentSrc || only.getAttribute('src') || '').startsWith('blob:') ? captionsOf(only) : [];
@@ -241,6 +270,7 @@
         if (i === 0 && pageChanged) message.pageCaptions = pageCaptions;
         await api.runtime.sendMessage(message);
       }
+      if (instagramMessage) await api.runtime.sendMessage(instagramMessage);
     } catch {
       // The document may survive an extension reload. A rescan can submit fresh results.
     }
@@ -261,11 +291,30 @@
   }
 
   function rescan() {
+    checkPage();
     seen.clear();
+    instagramDirty = instagram;
+    instagramLookup = instagram;
+    collectResources(performance.getEntriesByType('resource'));
     lastPageCaptions = null;
     roots.clear();
     roots.add(document);
     return flush();
+  }
+
+  // Resource Timing also sees completed fetches when the extension opened after playback began.
+  function collectResources(entries) {
+    for (const entry of entries) {
+      const status = entry.responseStatus;
+      if (entry.startTime < resourceSince || (status && (status < 200 || status >= 300 || status === 204 || status === 205))) continue;
+      const mime = entry.contentType || '';
+      const url = mediaUrl(entry.name);
+      // The worker checks MIME and extension together, including text/plain HLS and XML DASH.
+      if (!url || (!linkExtension.test(url.pathname) && !/^(?:audio\/|video\/|application\/(?:dash\+xml|(?:vnd\.apple\.|x-)?mpegurl|mp4))/i.test(mime))) continue;
+      if (url.searchParams.has('bytestart') || url.searchParams.has('byteend') || /^(?:bytes=)?\d+-\d*$/i.test(url.searchParams.get('range') || '')) continue;
+      timedMedia.set(url.href, {url, mime});
+    }
+    if (timedMedia.size && timer === undefined) timer = setTimeout(flush, 100);
   }
 
   new MutationObserver(records => {
@@ -284,9 +333,12 @@
     subtree: true, childList: true, attributes: true,
     attributeFilter: ['src', 'srcset', 'poster', 'type', 'href', 'content', 'property', 'name', 'rel', 'as', 'download', 'title', 'aria-label', 'kind', 'label', 'srclang', 'default'],
   });
-  for (const event of ['loadstart', 'loadedmetadata', 'durationchange', 'resize', 'emptied']) {
+  for (const event of ['loadstart', 'loadedmetadata', 'durationchange', 'resize', 'emptied', 'play']) {
     document.addEventListener(event, ({ target }) => {
-      if (target.localName === 'video' || target.localName === 'audio') enqueue(target);
+      if (target.localName === 'video' || target.localName === 'audio') {
+        if (instagram && event === 'play') instagramDirty = true;
+        enqueue(target);
+      }
     }, true);
   }
   let pageUrl = location.href.split('#', 1)[0];
@@ -295,6 +347,10 @@
     if (next === pageUrl) return;
     pageUrl = next;
     seen.clear();
+    timedMedia.clear();
+    resourceSince = performance.now();
+    instagramDirty = instagram;
+    instagramLookup = instagram;
     lastPageCaptions = '[]';
     enqueue(document);
   }
@@ -331,5 +387,9 @@
     return true;
   });
   globalThis[installKey] = rescan;
+  collectResources(performance.getEntriesByType('resource'));
+  if (globalThis.PerformanceObserver?.supportedEntryTypes?.includes('resource')) {
+    new PerformanceObserver(list => collectResources(list.getEntries())).observe({type:'resource'});
+  }
   enqueue(document);
 })();

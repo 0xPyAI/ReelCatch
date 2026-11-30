@@ -16,3 +16,14 @@ export function mediaRequest(sessionOrigin = "", send = fetch) {
       ...(allowed ? {redirect: "error"} : {})});
   };
 }
+
+// An inline MPD belongs to its post URL. Its track URLs still use the normal media fetch policy.
+export function itemRequest(item, sessionOrigin = "", send = fetch) {
+  const request = mediaRequest(sessionOrigin, send);
+  if (item?.kind !== "dash" || !item.inlineDash) return request;
+  return (input, init = {}) => {
+    if (input !== item.url) return request(input, init);
+    init.signal?.throwIfAborted();
+    return Promise.resolve(new Response(item.inlineDash, {headers:{"Content-Type":"application/dash+xml"}}));
+  };
+}

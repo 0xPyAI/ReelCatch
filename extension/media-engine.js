@@ -1,5 +1,5 @@
 import { outputDetails, preferredCaption, preferredVideoChoice } from "./preferences.js";
-import { mediaRequest } from "./media-request.js";
+import { itemRequest } from "./media-request.js";
 
 import {createCheckpoint} from "./checkpoint.js";
 import {audioMetadata} from "./audio-tags.js";
@@ -100,7 +100,7 @@ function transferGate() {
 
 async function inspectDetails(item, sessionOrigin, tracksOnly) {
   const signal = AbortSignal.timeout(18000);
-  const fetchMedia = mediaRequest(sessionOrigin);
+  const fetchMedia = itemRequest(item, sessionOrigin);
   const stream = item.kind === "file" ? null : await backend(item.kind);
   const {listCaptions} = await import("./captions.js");
   const [qualities, audio, captions] = await Promise.allSettled([
@@ -131,7 +131,7 @@ async function save(message, task, publish) {
     const outputName = id + "." + ext;
     task.files.push(outputName);
     const file = await dir.getFileHandle(outputName, {create: true});
-    const fetchMedia = mediaRequest(options.sessionOrigin);
+    const fetchMedia = itemRequest(item, options.sessionOrigin);
     const caption = await pickCaption(item, options, signal, fetchMedia);
     signal.throwIfAborted();
     if (options.intent === "subtitle") {
@@ -197,20 +197,20 @@ async function save(message, task, publish) {
 
 export async function handleMedia(message, publish) {
   if (message.action === "resolution") {
-    const {item, options} = message, signal = AbortSignal.timeout(12000), request = mediaRequest(options.sessionOrigin);
+    const {item, options} = message, signal = AbortSignal.timeout(12000), request = itemRequest(item, options.sessionOrigin);
     if (item.kind === "dash") return (await import("./dash.js")).resolveDashQuality(item.url, options, signal, request);
     const variants = await (await import("./hls.js")).inspectHls(item.url, signal, request);
     return preferredVideoChoice(variants.filter(v => !v.id.startsWith("audio-hls/")), options.qualityHeight).id;
   }
   if (message.action === "check") {
     const {checkLink} = await import("./link-check.js");
-    return checkLink(message.item, message.options, AbortSignal.timeout(18000), mediaRequest(message.options.sessionOrigin));
+    return checkLink(message.item, message.options, AbortSignal.timeout(18000), itemRequest(message.item, message.options.sessionOrigin));
   }
   if (message.action === "active") return [...tasks.keys()];
   if (message.action === "details") return inspectDetails(message.item, message.sessionOrigin, message.tracksOnly);
   if (message.action === "inspect") {
     const {inspect} = await backend(message.kind);
-    return inspect(message.url, AbortSignal.timeout(30000));
+    return inspect(message.url, AbortSignal.timeout(30000), itemRequest(message.item));
   }
   if (message.action === "start") {
     if (!/^[a-f0-9-]{36}$/.test(message.id)) throw new Error("Invalid download identifier.");

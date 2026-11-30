@@ -2,7 +2,7 @@
   "manifest_version": 3,
   "name": "ReelCatch Video Downloader",
   "short_name": "ReelCatch",
-  "version": "2.3.1",
+  "version": "2.3.2",
   "minimum_chrome_version": "127",
   "incognito": "split",
   "description": "Download videos, audio and captions, record live HLS, and queue media for offline viewing.",

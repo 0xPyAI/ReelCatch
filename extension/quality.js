@@ -1,6 +1,6 @@
 import {byteCount} from "./discovery.js";
 import { availableQualities, downloadSource } from "./catalog.js";
-import { mediaRequest, sessionFor } from "./media-request.js";
+import { itemRequest, sessionFor } from "./media-request.js";
 import { mp3Rates, preferredCaption, preferredVideoChoice } from "./preferences.js";
 
 const audioExports = [{id:"export/m4a", format:"m4a", label:"Audio only · M4A"},
@@ -41,7 +41,7 @@ export function downloadQuality(item, prefs, choices, previewHeight) {
 }
 
 async function inspect(item, origin, signal) {
-  const fetchMedia = mediaRequest(origin);
+  const fetchMedia = itemRequest(item, origin);
   if (item.kind === "hls") return (await import("./hls.js")).inspectHls(item.url, signal, fetchMedia, {duration:item.duration});
   if (item.kind === "dash") return (await import("./dash.js")).inspectDash(item.url, signal, fetchMedia);
   let bytes;
@@ -154,7 +154,7 @@ export function createQualityPicker(onChange, onMembers) {
   return {
     update(next, settings, pageUrl) {
       const nextOrigin = sessionFor(pageUrl, next.url, settings.sessionMedia);
-      if (item?.url !== next.url || item?.kind !== next.kind || origin !== nextOrigin) {
+      if (item?.url !== next.url || item?.kind !== next.kind || item?.inlineDash !== next.inlineDash || origin !== nextOrigin) {
         pending?.abort();
         pending = null;
         inspected = undefined;

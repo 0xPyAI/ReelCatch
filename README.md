@@ -9,13 +9,13 @@ The release includes a Chromium ZIP and a Firefox XPI. To recreate the packages 
 ### Chromium desktop
 
 1. Open the extensions page in your browser and enable **Developer mode**. [brave://extensions/](brave://extensions/) · [chrome://extensions/](chrome://extensions/) · [edge://extensions/](edge://extensions/)
-2. Choose **Load unpacked** and select [C:\Users\aswathvanan\brave-video-downloader\extension](C:/Users/aswathvanan/brave-video-downloader/extension). To install from the ZIP on another computer, extract it first and select the folder containing the manifest. [C:\Users\aswathvanan\brave-video-downloader\dist\reelcatch-chromium-2.3.1.zip](C:/Users/aswathvanan/brave-video-downloader/dist/reelcatch-chromium-2.3.1.zip)
+2. Choose **Load unpacked** and select [C:\Users\aswathvanan\brave-video-downloader\extension](C:/Users/aswathvanan/brave-video-downloader/extension). To install from the ZIP on another computer, extract it first and select the folder containing the manifest. [C:\Users\aswathvanan\brave-video-downloader\dist\reelcatch-chromium-2.3.2.zip](C:/Users/aswathvanan/brave-video-downloader/dist/reelcatch-chromium-2.3.2.zip)
 3. To update an existing install, finish active transfers, click **Reload** on the ReelCatch card, then refresh the video page.
 
 ### Firefox desktop
 
 1. Open [about:debugging#/runtime/this-firefox](about:debugging#/runtime/this-firefox) and choose **Load Temporary Add-on**.
-2. Select [C:\Users\aswathvanan\brave-video-downloader\dist\reelcatch-firefox-2.3.1.xpi](C:/Users/aswathvanan/brave-video-downloader/dist/reelcatch-firefox-2.3.1.xpi), then refresh the video page. Firefox removes a temporary installation on restart. Permanent installation in standard Firefox requires a Mozilla-signed XPI. [https://extensionworkshop.com/documentation/develop/temporary-installation-in-firefox/](https://extensionworkshop.com/documentation/develop/temporary-installation-in-firefox/)
+2. Select [C:\Users\aswathvanan\brave-video-downloader\dist\reelcatch-firefox-2.3.2.xpi](C:/Users/aswathvanan/brave-video-downloader/dist/reelcatch-firefox-2.3.2.xpi), then refresh the video page. Firefox removes a temporary installation on restart. Permanent installation in standard Firefox requires a Mozilla-signed XPI. [https://extensionworkshop.com/documentation/develop/temporary-installation-in-firefox/](https://extensionworkshop.com/documentation/develop/temporary-installation-in-firefox/)
 3. Use the toolbar popup or open ReelCatch in the Firefox sidebar. The Firefox build runs in regular windows only. Firefox shares extension background state across regular and private windows, so ReelCatch disables private-window access to keep media links and download history separate. [https://developer.mozilla.org/en-US/docs/Mozilla/Add-ons/WebExtensions/manifest.json/incognito](https://developer.mozilla.org/en-US/docs/Mozilla/Add-ons/WebExtensions/manifest.json/incognito)
 
 ## Work with media
@@ -39,8 +39,12 @@ Subfolders are relative to the browser’s Downloads directory. A filename templ
 
 ## Compatibility and local data
 
+ReelCatch 2.3.2 was tested on the same public Instagram post in Brave, Edge and Firefox on Windows. Each browser showed one card with a thumbnail, hover playback and the available video and audio choices. The saved MP4s played through with picture and sound at the selected sizes of 360 × 640 and 720 × 1280.
+
 ReelCatch 2.3.0 was tested on Windows with Brave 1.100, Chrome 158, Edge 158 and Firefox 161. In all four browsers, the tests verified hover playback, a 540p selection from a multi-quality playlist, MP3 audio at 192 kbps, and direct MP4, HLS and DASH downloads. Queued streams finished after the panel closed. The saved direct file matched the source byte for byte.
 
+- On Instagram posts, Reels and embedded posts, ReelCatch reads the media published for that post. A carousel can have one card per video slide. The quality menu includes the supplied video sizes, separate audio tracks and the complete MP4 when available. After following a link within Instagram, **Scan again** can also read the public permalink without sending sign-in cookies.
+- On other sites, **Scan again** checks earlier media requests as well as the page. This can recover a playable source when the player displays a temporary blob URL. Individual byte ranges and stream fragments are excluded from the card list.
 - The thumbnail can come from a video poster, the image attached to a media link, publisher-supplied metadata, or a frame from the matching video. When artwork is missing, visible video tiles can briefly read the source to draw a still. Generated frames stay in the open panel. Direct, HLS and DASH previews depend on browser codec support and source availability.
 - HLS supports finished MPEG-TS and fragmented MP4 playlists, separate audio renditions, byte ranges, and standard AES-128 identity keys delivered by the source. Live recording needs complete segments. DASH supports static, single-period MP4 representations, including separate video and audio.
 - Caption sources include HTML text tracks, HLS WebVTT, and supported DASH WebVTT and TTML tracks. Source captions must be available as text. Live captions, image-based subtitles, and closed captions painted into the video are outside the current capture path.

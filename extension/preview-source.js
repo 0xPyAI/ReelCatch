@@ -13,13 +13,15 @@ async function adaptiveLibrary() {
 export async function attachPreview(media, item, signal) {
   signal.throwIfAborted();
   let player;
+  const source = item.kind === "dash" && item.inlineDash
+    ? "data:application/dash+xml," + encodeURIComponent(item.inlineDash) : item.url;
   signal.addEventListener("abort", () => {
     media.pause();
     if (player) player.destroy().catch(() => {});
     else { media.removeAttribute("src"); media.load(); }
   }, {once: true});
   if (item.kind === "file") {
-    media.src = item.url;
+    media.src = source;
     return;
   }
   const shaka = await adaptiveLibrary();
@@ -27,7 +29,7 @@ export async function attachPreview(media, item, signal) {
   const mime = item.kind === "hls" ? "application/x-mpegurl" : "application/dash+xml";
   if (!shaka.Player.isBrowserSupported()) {
     if (!media.canPlayType(mime)) throw new Error("This stream cannot be previewed here.");
-    media.src = item.url;
+    media.src = source;
     return;
   }
   player = new shaka.Player();
@@ -40,7 +42,8 @@ export async function attachPreview(media, item, signal) {
   player.getNetworkingEngine().registerRequestFilter((type, request) => {
     if (type === types.LICENSE || type === types.SERVER_CERTIFICATE) throw new Error("A protected stream has no preview.");
     const urls = request.uris.map(value => new URL(value));
-    if (urls.some(u => !["http:", "https:"].includes(u.protocol) || u.username || u.password)) throw new Error("Unsupported preview address.");
+    if (urls.some(u => !(item.inlineDash && type === types.MANIFEST && u.href === source) &&
+        (!["http:", "https:"].includes(u.protocol) || u.username || u.password))) throw new Error("Unsupported preview address.");
     request.allowCrossSiteCredentials = false;
   });
   player.addEventListener("error", event => {
@@ -48,6 +51,6 @@ export async function attachPreview(media, item, signal) {
   });
   await player.attach(media);
   signal.throwIfAborted();
-  await player.load(item.url, null, mime);
+  await player.load(source, null, mime);
   signal.throwIfAborted();
 }

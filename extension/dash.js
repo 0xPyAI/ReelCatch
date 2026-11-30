@@ -118,7 +118,7 @@ async function readManifest(url, signal, fetchMedia) {
   if (!video.length && !audio.length) throw new Error('This DASH manifest has no supported MP4 media.');
   audio.sort((a, b) => Number(b.main) - Number(a.main) || a.setIndex - b.setIndex || b.bandwidth - a.bandwidth);
   video.sort((a, b) => b.height - a.height || b.bandwidth - a.bandwidth);
-  return { choices: video.length ? video : audio, audio, hasAudio: declared.has('audio'), duration, base: response.url, xml,
+  return { choices: video.length ? video : audio, audio, hasAudio: declared.has('audio'), duration, base: response.url || url, xml,
     revision:response.headers.get('etag') || response.headers.get('last-modified') || '' };
 }
 

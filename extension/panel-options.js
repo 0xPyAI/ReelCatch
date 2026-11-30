@@ -129,7 +129,11 @@ export function setupDialogs(send, showJobs, openPlayer, notify, refreshSource) 
   };
   $("copy-source").onclick = async () => {
     if (!current) return;
-    try { await navigator.clipboard.writeText(current.item.url); dialog.close(); notify("Media link copied."); }
+    try {
+      const item = current.item;
+      await navigator.clipboard.writeText((item.inlineDash && item.renditions?.[0]?.url) || item.url);
+      dialog.close(); notify("Media link copied.");
+    }
     catch { message("option-status", "The media link could not be copied."); }
   };
   for (const close of document.querySelectorAll("[data-close]")) close.onclick = () => close.closest("dialog").close();

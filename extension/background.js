@@ -7,6 +7,7 @@ import {importPlaylist, playlistItem} from "./playlist.js";
 import { mediaRequest, sessionFor } from "./media-request.js";
 import { availableQualities, downloadSource, mediaCatalog, signedResource, xMediaSource } from "./catalog.js";
 import {publishedYoutubeMedia, youtubeMediaSource, youtubeVideoId} from "./youtube.js";
+import {instagramPostCode, publishedInstagramMedia} from "./instagram.js";
 
 const api = extensionApi();
 const action = api.action ?? api.browserAction;
@@ -67,17 +68,25 @@ function captionSources(value) {
 function addCandidate(state, data, frame) {
   const url = mediaUrl(data.url);
   if (!url) return false;
-  let current = state.items.find(item => item.url === url);
+  let current = data.instagramId && state.items.find(item => item.instagramId === data.instagramId);
+  current ||= state.items.find(item => item.url === url && (!data.instagramId || !item.instagramId));
   if (!current) {
     const identity = signedResource(url);
     if (identity) current = state.items.find(item => item.frame === frame && signedResource(item.url) === identity);
   }
   const format = data.kind ? {kind: data.kind, ext: data.ext, mediaType: data.mediaType} : classifyMedia(url, data.mime);
   if (!current && !format) return false;
-  const item = current || {id: crypto.randomUUID(), url, ...format};
+  const item = current || {id: data.instagramId || crypto.randomUUID(), url, ...format};
   let dirty = !current;
   if (item.url !== url) { item.url = url; delete item.manifestChildren; dirty = true; }
   if (frame && item.frame !== frame) { item.frame = frame; dirty = true; }
+  if (data.instagramId) {
+    for (const key of ["instagramId","hasMaster","inlineDash","renditions","manifestChildren"]) {
+      if (JSON.stringify(item[key]) === JSON.stringify(data[key])) continue;
+      if (data[key] === undefined) delete item[key]; else item[key] = data[key];
+      dirty = true;
+    }
+  }
   const poster = mediaUrl(data.poster);
   if (poster && poster !== item.poster) { item.poster = poster; dirty = true; }
   if (Array.isArray(data.captions)) {
@@ -110,6 +119,7 @@ function record(id, items, source, pageCaptions) {
       state.documentId ||= source.documentId;
     }
     if (items.some(i => i.youtubeId && i.youtubeId !== youtubeVideoId(state.pageUrl))) return;
+    if (source.frameId === 0 && items.some(i => i.instagramId) && instagramPostCode(source.url) !== instagramPostCode(state.pageUrl)) return;
     if (source.timeStamp && state.since && source.timeStamp < state.since) return;
     if (source.frameId === 0 && source.documentId && state.documentId && source.documentId !== state.documentId) return;
     if (source.frameId > 0 && source.documentId) {
@@ -183,6 +193,19 @@ async function readYoutube(sender) {
   const items = (page?.result || []).filter(item => youtubeMediaSource(item.url)?.asset)
     .map(item => ({...item,youtubeId:expected}));
   if (items.length) await record(sender.tab.id, items, sender);
+}
+
+async function readInstagram(sender, message) {
+  const source = mediaUrl(sender.url);
+  if (!source) return;
+  const origin = new URL(source).origin;
+  if (!/^https:\/\/(?:(?:www|m)\.)?instagram\.com$/.test(origin)) return;
+  const link = mediaUrl(message.permalink);
+  const code = instagramPostCode(source) || (link && new URL(link).origin === origin && instagramPostCode(link));
+  if (!code) return;
+  const target = sender.documentId ? {tabId:sender.tab.id, documentIds:[sender.documentId]} : {tabId:sender.tab.id, frameIds:[sender.frameId ?? 0]};
+  const [page] = await api.scripting.executeScript({target, func:publishedInstagramMedia, args:[code, message.lookup === true]});
+  if (page?.result?.length) await record(sender.tab.id, page.result, sender);
 }
 
 function withCaptions(item, state) {
@@ -439,7 +462,7 @@ async function fromPanel(message) {
       if (!message.tracksOnly) details.qualities = availableQualities(item, details.qualities);
       return details;
     }
-    return engine({action: "inspect", kind: item.kind, url: item.url});
+    return engine({action: "inspect", kind: item.kind, url: item.url, item});
   }
   throw new Error("Unknown panel action.");
 }
@@ -447,7 +470,9 @@ async function fromPanel(message) {
 api.runtime.onMessage.addListener((message, sender, respond) => {
   if (!message || message.target === "engine" || sender.id !== api.runtime.id) return false;
   let work;
-  if (message.type === "YOUTUBE_MEDIA" && sender.tab) {
+  if (message.type === "INSTAGRAM_MEDIA" && sender.tab) {
+    work = readInstagram(sender, message);
+  } else if (message.type === "YOUTUBE_MEDIA" && sender.tab) {
     work = readYoutube(sender);
   } else if (message.type === "DISCOVER" && sender.tab && mediaUrl(sender.url) && Array.isArray(message.items)) {
     const items = message.items.filter(item => item && typeof item === "object").map(({url, mime, title, width, height, duration, captions, poster}) =>

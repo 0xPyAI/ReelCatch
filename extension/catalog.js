@@ -160,7 +160,8 @@ export function downloadSource(card, options) {
     rendition = video.find(r => r.height <= options.qualityHeight) || video.at(-1);
   }
   if (!rendition) return {item, options:hasMaster && options.choice === "source" ? {...options, choice:"auto"} : options};
-  return {item:{...item, ...sourceFormat(rendition), url:rendition.url, width:rendition.width, height:rendition.height}, options:{...options, choice:"auto"}};
+  const {inlineDash, ...file} = item;
+  return {item:{...file, ...sourceFormat(rendition), url:rendition.url, width:rendition.width, height:rendition.height}, options:{...options, choice:"auto"}};
 }
 
 export function previewSources(card) {
@@ -170,5 +171,6 @@ export function previewSources(card) {
     seen.add(rendition.url);
     sources.push({...sourceFormat(rendition), url:rendition.url});
   }
-  return sources;
+  // Instagram often also publishes a muxed MP4, which starts without an adaptive player.
+  return card.inlineDash ? [...sources.slice(1), card] : sources;
 }
