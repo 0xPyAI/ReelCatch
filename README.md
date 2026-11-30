@@ -24,18 +24,18 @@ The film frames in these screenshots are licensed under Creative Commons Attribu
 
 ## Install or update
 
-The published 2.3.3 packages are linked below. To build 2.4.1 from this checkout, run `npm ci` and `npm run build` in the project root. The resulting packages are `dist/reelcatch-chromium-2.4.1.zip` and `dist/reelcatch-firefox-2.4.1.xpi`.
+Download the 2.4.1 packages below, or build them locally with `npm ci` followed by `npm run build`. The build writes the Chromium ZIP and Firefox XPI to `dist/`. [https://github.com/0xPyAI/ReelCatch/releases/latest](https://github.com/0xPyAI/ReelCatch/releases/latest)
 
 ### Chromium desktop
 
 1. Open the extensions page in your browser and enable **Developer mode**. [brave://extensions/](brave://extensions/) · [chrome://extensions/](chrome://extensions/) · [edge://extensions/](edge://extensions/)
-2. Download and extract the Chromium ZIP. Choose **Load unpacked** and select the extracted folder that contains `manifest.json`. From a source checkout, select the `extension` folder. [https://github.com/0xPyAI/ReelCatch/releases/download/v2.3.3/reelcatch-chromium-2.3.3.zip](https://github.com/0xPyAI/ReelCatch/releases/download/v2.3.3/reelcatch-chromium-2.3.3.zip)
+2. Download and extract the Chromium ZIP. Choose **Load unpacked** and select the extracted folder that contains `manifest.json`. From a source checkout, select the `extension` folder. [https://github.com/0xPyAI/ReelCatch/releases/download/v2.4.1/reelcatch-chromium-2.4.1.zip](https://github.com/0xPyAI/ReelCatch/releases/download/v2.4.1/reelcatch-chromium-2.4.1.zip)
 3. To update an existing install, finish active transfers and extract the new build into the folder you originally loaded. Click **Reload** on the ReelCatch card, then refresh the video page.
 
 ### Firefox desktop
 
 1. Open [about:debugging#/runtime/this-firefox](about:debugging#/runtime/this-firefox) and choose **Load Temporary Add-on**.
-2. Download the Firefox XPI, select it in the file picker, then refresh the video page. Firefox removes a temporary installation on restart. Permanent installation in standard Firefox requires a Mozilla-signed XPI. [https://github.com/0xPyAI/ReelCatch/releases/download/v2.3.3/reelcatch-firefox-2.3.3.xpi](https://github.com/0xPyAI/ReelCatch/releases/download/v2.3.3/reelcatch-firefox-2.3.3.xpi) · [https://extensionworkshop.com/documentation/develop/temporary-installation-in-firefox/](https://extensionworkshop.com/documentation/develop/temporary-installation-in-firefox/)
+2. Download the Firefox XPI, select it in the file picker, then refresh the video page. Firefox removes a temporary installation on restart. Permanent installation in standard Firefox requires a Mozilla-signed XPI. [https://github.com/0xPyAI/ReelCatch/releases/download/v2.4.1/reelcatch-firefox-2.4.1.xpi](https://github.com/0xPyAI/ReelCatch/releases/download/v2.4.1/reelcatch-firefox-2.4.1.xpi) · [https://extensionworkshop.com/documentation/develop/temporary-installation-in-firefox/](https://extensionworkshop.com/documentation/develop/temporary-installation-in-firefox/)
 3. Use the toolbar popup or open ReelCatch in the Firefox sidebar. The Firefox build runs in regular windows only. Firefox shares extension background state across regular and private windows, so ReelCatch disables private-window access to keep media links and download history separate. [https://developer.mozilla.org/en-US/docs/Mozilla/Add-ons/WebExtensions/manifest.json/incognito](https://developer.mozilla.org/en-US/docs/Mozilla/Add-ons/WebExtensions/manifest.json/incognito)
 
 ## Work with media
