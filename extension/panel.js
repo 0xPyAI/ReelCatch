@@ -176,13 +176,16 @@ function updateBatch() {
 function renderMedia() {
   $("eporner-notice").hidden = !pageState.epornerNotice;
   $("eporner-notice").textContent = pageState.epornerNotice || "";
-  const resolver = pageState.youtubeResolution;
-  const showResolver = resolver && resolver.videoId === youtubeVideoId(tab?.url) && resolver.phase !== "ready" &&
-    (resolver.phase === "loading" || !list.some(item => item.youtubeId === resolver.videoId && item.hasMaster));
+  const videoId = youtubeVideoId(tab?.url);
+  const resolver = videoId ? pageState.youtubeResolution : pageState.siteResolution;
+  const matchesPage = resolver && (videoId ? resolver.videoId === videoId : resolver.page === tab?.url?.split("#")[0]);
+  const showResolver = matchesPage && resolver.phase !== "ready" && (resolver.phase === "loading" ||
+    (videoId ? !list.some(item => item.youtubeId === videoId && item.hasMaster) : !list.length));
   $("youtube-formats").hidden = !showResolver;
   if (showResolver) {
-    $("youtube-format-status").textContent = resolver.phase === "loading" ? "Finding downloadable YouTube qualities…" :
-      resolver.phase === "missing" ? "Run the setup included in your ReelCatch download to find more YouTube qualities." : resolver.message;
+    $("youtube-format-status").textContent = resolver.phase === "loading" ?
+      (videoId ? "Finding downloadable YouTube qualities…" : "Checking this video’s available formats…") :
+      resolver.phase === "missing" ? "Run the setup included in your ReelCatch download to find more media sources." : resolver.message;
     $("youtube-setup").hidden = resolver.phase !== "missing";
   }
   const ids = new Set(list.map(i => i.id));

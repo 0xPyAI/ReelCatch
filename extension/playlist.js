@@ -1,6 +1,7 @@
 import {classifyMedia} from "./discovery.js";
 import {mediaCatalog} from "./catalog.js";
-import {publishedYoutubeMedia, youtubeMediaSource, youtubeVideoId} from "./youtube.js";
+import {publishedYoutubeMedia, youtubeVideoId} from "./youtube.js";
+import {youtubePlaybackItems} from "./youtube-downloads.js";
 import {youtubePlaylistEntries, youtubePlaylistId} from "./youtube-playlist.js";
 
 function address(value, base) {
@@ -121,9 +122,8 @@ export async function playlistItem(entry, fetchMedia, signal, resolveYoutube) {
     }
     const timeout = AbortSignal.timeout(15000);
     const response = playerResponse(await readText(await fetchMedia(url, {signal:signal ? AbortSignal.any([signal, timeout]) : timeout})));
-    const media = response ? publishedYoutubeMedia(videoId, response) : [];
-    const items = media.filter(item => youtubeMediaSource(item.url)?.asset).map(item => ({
-      ...item, ...classifyMedia(item.url, item.mime), id:item.url, youtubeId:videoId}));
+    const page = response && publishedYoutubeMedia(videoId, response, true);
+    const items = youtubePlaybackItems(page, videoId).map(item => ({...item, id:item.url}));
     const card = mediaCatalog(items, url).items.find(item => item.youtubeId === videoId);
     if (!card) {
       const reason = response?.playabilityStatus;

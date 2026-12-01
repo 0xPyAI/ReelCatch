@@ -73,6 +73,47 @@ test("conflicting owners, independent player identities and cycles cannot absorb
   }
 });
 
+test("a publisher's explicit complete mirror list survives a reordering of the same player's file sources", () => {
+  const cdn = "https://cdn.media.ccc.de/events/sps26/";
+  const mirror = "https://us.mirror.ionos.com/projects/media.ccc.de//events/sps26/";
+  const paths = ["h264-hd/import-110881-eng-Closing_-_Day_2_hd.mp4","h264-sd/import-110881-eng-Closing_-_Day_2_sd.mp4",
+    "webm-sd/import-110881-eng-Closing_-_Day_2_webm-sd.webm"];
+  const source = (url,id,height) => ({kind:"file",frame:"doc",url,id,height});
+  const originals = paths.map((part,i) => source(cdn+part,"canonical-"+i,i ? 576 : 1080));
+  const mirrors = paths.map((part,i) => source(mirror+part,"mirror-"+i));
+  const native = {...originals[0],id:"native",siteMediaId:"ccc/18165",declaredSources:originals,sourceAliases:mirrors.map(m => m.url)};
+  const [high,low,webm] = mirrors;
+  high.declaredSources = mirrors;
+  low.declaredSources = [low,high,webm];
+  const embed = {...low,id:"other-frame",frame:"another-document"};
+  const rows = [high,low,webm,native,...originals.slice(1),embed];
+  for (const order of [rows,[...rows].reverse()]) {
+    const {items,byId} = build(order);
+    assert.deepEqual(new Set(items.map(s => s.id)),new Set(["native","other-frame"]));
+    for (const member of [high,low,webm,...originals.slice(1)]) assert.equal(byId.get(member.id),byId.get("native"));
+    assert.deepEqual(byId.get("native").renditions.map(s => s.url), originals.map(s => s.url));
+    assert.equal(byId.get("other-frame").id,"other-frame");
+  }
+  assert.equal(build(rows.filter(r => r !== native)).byId.get(high.id).id,high.id);
+  const rival = {...native,id:"other-clip",siteMediaId:"ccc/other",sourceAliases:[high.url,low.url]};
+  const ambiguous = build([...rows,rival]);
+  assert.equal(ambiguous.byId.get(high.id).id,high.id);
+  assert.equal(ambiguous.byId.get(low.id).id,low.id);
+  assert.equal(ambiguous.byId.get("other-clip").id,"other-clip");
+});
+
+test("one shared encoding between otherwise independent direct file lists keeps both players visible", () => {
+  const shared = media("shared","common.mp4","file"), extra = media("extra","one.mp4","file");
+  const solo = media("another","two.mp4","file");
+  const a = {...extra,siteMediaId:"site/1",declaredSources:[extra,shared]};
+  const b = {...shared,declaredSources:[shared,solo]};
+  for (const rows of [[a,b,solo],[solo,b,a]]) {
+    const {items,byId} = build(rows);
+    assert.deepEqual(new Set(items.map(i => i.id)),new Set(["extra","shared"]));
+    assert.equal(byId.get("another").id,"shared");
+  }
+});
+
 const brightcove = "https://manifest.prod.boltdns.net/manifest/v1/hls/v4/clear/1234/";
 const clip = "00000000-1111-2222-3333-444444444444";
 const track = "55555555-6666-7777-8888-999999999999";

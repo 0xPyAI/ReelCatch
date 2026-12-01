@@ -168,13 +168,16 @@ export function createPreviews(getArtwork, notify, connectPage, clips) {
       frame();
     }
     async function tryNext() {
-      const candidates = previewSources(tile.item).filter(source => !tried.has(source.url));
-      if (!triedPage && tile.item.pagePreviewId && connectPage && (!full || tile.item.pornhubPage || tried.size || !candidates.length)) {
+      let selected;
+      try { selected = tile.quality.previewSelection(); }
+      catch (error) { stop(); if (!current.hover) notify(error.message); return; }
+      const candidates = (selected ? [selected] : previewSources(tile.item)).filter(source => !tried.has(source.id || source.url));
+      if (!selected && !triedPage && tile.item.pagePreviewId && connectPage && (!full || tile.item.pornhubPage || tried.size || !candidates.length)) {
         try { pagePreview(); return; } catch { triedPage = true; }
       }
       const item = candidates[0];
       if (!item) { stop(); if (!current.hover) notify("This browser couldn’t play this preview."); return; }
-      tried.add(item.url);
+      tried.add(item.id || item.url);
       const attempt = new AbortController(), signal = AbortSignal.any([owner.signal, attempt.signal]);
       const media = mediaElement(item, full);
       current.media = media;

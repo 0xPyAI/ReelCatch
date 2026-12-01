@@ -1,4 +1,5 @@
 import {youtubeMediaSource} from "./youtube.js";
+import {classifyMedia} from "./discovery.js";
 
 const host = "org.reelcatch.youtube";
 
@@ -104,6 +105,15 @@ export function publishedYoutubeDashItem(page, id) {
   return {youtubeId:id,youtubeResolved:true,youtubePageTracks:true,title:String(data.title || "").slice(0,240),duration:seconds,
     poster:typeof data.poster === "string" ? data.poster.slice(0,16384) : undefined, originalLanguage,
     url:"https://www.youtube.com/watch?v=" + id, inlineDash, kind:"dash",ext:"mpd",mediaType:"stream"};
+}
+
+// Watch tabs and playlist entries must interpret the same player response identically.
+export function youtubePlaybackItems(page, videoId) {
+  const items = (page?.items || []).filter(item => youtubeMediaSource(item.url)?.asset)
+    .map(item => ({...item, ...classifyMedia(item.url, item.mime), youtubeId:videoId}));
+  const paired = publishedYoutubeDashItem(page, videoId);
+  if (paired) items.push(paired);
+  return items;
 }
 
 export function resolvedYoutubeItem(data, videoId) {

@@ -12,10 +12,12 @@ import {checkLink} from "./link-check.js";
 import {recordWatchTab} from "./watch-recording.js";
 import { mediaRequest, sessionFor } from "./media-request.js";
 import { availableQualities, downloadSource, mediaCatalog, signedResource, xMediaSource } from "./catalog.js";
-import {publishedYoutubeMedia, youtubeMediaSource, youtubeVideoId} from "./youtube.js";
+import {publishedYoutubeMedia, youtubeVideoId} from "./youtube.js";
 import {publishedVimeoMedia, vimeoPlayerId} from "./vimeo.js";
 import {publishedPlayerSources} from "./published-players.js";
-import {publishedYoutubeDashItem, youtubeDownloadResolver} from "./youtube-downloads.js";
+import {publicMediaSite, publishedSiteData, siteMediaItems} from "./site-media.js";
+import {publicResolverPage, knownVideoPage, samePublishedPage, resolvedSiteItem, reconcileSiteItem} from "./site-downloads.js";
+import {youtubePlaybackItems, youtubeDownloadResolver} from "./youtube-downloads.js";
 import {instagramPostCode, publishedInstagramMedia} from "./instagram.js";
 import {pornhubVideoKey, publishedPornhubPlayer, pornhubItem} from "./pornhub.js";
 import {runPlayerCommand} from "./player-request.js";
@@ -26,6 +28,7 @@ import {networkManifestDetector} from "./network-manifests.js";
 const api = extensionApi();
 const resolveYoutube = youtubeDownloadResolver(api);
 const youtubeTabs = new Map();
+const siteLookups = new Map();
 const action = api.action ?? api.browserAction;
 const backgroundPage = Boolean(api.runtime.getManifest?.().background?.page);
 let pageEngine;
@@ -107,7 +110,11 @@ function declaredSources(values, previous = [], playerIds = false) {
     const url = mediaUrl(entry?.url), format = url && classifyMedia(url, entry.mime);
     if (!format || sources.has(url)) continue;
     const id = (playerIds && entry.id) || priorIds.get(signedResource(url) || url) || crypto.randomUUID();
-    sources.set(url, {id, url, kind:format.kind, ext:format.ext, audio:format.mediaType === "audio",
+    sources.set(url, {id, url, kind:format.kind, ext:format.ext, audio:format.mediaType === "audio" || entry.audio === true,
+      ...(entry.mime ? {mime:entry.mime} : {}), ...(entry.language ? {language:entry.language} : {}),
+      ...(entry.inlineDash && format.kind === "dash" ? {inlineDash:entry.inlineDash} : {}),
+      ...(entry.inlineHls && format.kind === "hls" ? {inlineHls:entry.inlineHls} : {}),
+      ...(entry.inlineHlsChildren && format.kind === "hls" ? {inlineHlsChildren:entry.inlineHlsChildren} : {}),
       ...(playerIds && entry.codec ? {codec:entry.codec} : {}),
       width:Number(entry.width) > 0 ? Number(entry.width) : undefined, height:Number(entry.height) > 0 ? Number(entry.height) : undefined});
   }
@@ -115,18 +122,23 @@ function declaredSources(values, previous = [], playerIds = false) {
 }
 
 function addCandidate(state, data, frame) {
+  let siteMatch;
+  if (data.siteMediaId) {
+    siteMatch = reconcileSiteItem(state.items, data, frame, state.documentId);
+    data = siteMatch.data;
+  }
   const url = mediaUrl(data.url);
   if (!url) return false;
-  let current = data.instagramId && state.items.find(item => item.instagramId === data.instagramId);
-  const playerKey = ["pornhubId", "epornerId", "vimeoId"].find(key => data[key]);
+  let current = siteMatch?.current || (data.instagramId && state.items.find(item => item.instagramId === data.instagramId));
+  const playerKey = ["pornhubId", "epornerId", "vimeoId", "siteMediaId"].find(key => data[key]);
   const playerId = playerKey && data[playerKey];
-  if (playerId) current = state.items.find(item => item[playerKey] === playerId && item.frame === frame);
+  if (playerId) current ||= state.items.find(item => item[playerKey] === playerId && item.frame === frame);
   if (data.youtubeResolved) {
     current = state.items.find(i => i.youtubeResolved && i.youtubeId === data.youtubeId);
     if (data.youtubePageTracks && current && !current.youtubePageTracks) return false;
   }
-  current ||= state.items.find(item => item.url === url && (!data.instagramId || !item.instagramId));
-  if (!current) {
+  if (!siteMatch) current ||= state.items.find(item => item.url === url && (!data.instagramId || !item.instagramId));
+  if (!current && !siteMatch) {
     const identity = signedResource(url);
     if (identity) current = state.items.find(item => item.frame === frame && signedResource(item.url) === identity);
   }
@@ -152,8 +164,16 @@ function addCandidate(state, data, frame) {
     if (playerId) { delete item.bytes; delete item.filename; }
     item.url = url; delete item.manifestChildren; delete item.declaredSources; dirty = true;
   }
-  const playerItem = item.pornhubId || item.epornerId || item.vimeoId;
+  const playerItem = item.pornhubId || item.epornerId || item.vimeoId || item.siteMediaId;
   if (frame && item.frame !== frame && (!playerItem || playerId)) { item.frame = frame; dirty = true; }
+  if (siteMatch) {
+    for (const key of ["siteMediaId","sitePage","siteDesktop","siteDesktopId","siteInputs","sourceAliases","inlineDash","inlineHls","inlineHlsChildren","originalLanguage"]) {
+      if (JSON.stringify(item[key]) === JSON.stringify(data[key])) continue;
+      if (data[key] === undefined) delete item[key]; else item[key] = data[key];
+      dirty = true;
+    }
+    if (format.kind !== "file" && (item.width || item.height)) { delete item.width; delete item.height; dirty = true; }
+  }
   if (data.vimeoId) {
     if (item.vimeoId !== data.vimeoId) { item.vimeoId = data.vimeoId; dirty = true; }
     if (JSON.stringify(data.sourceAliases) !== JSON.stringify(item.sourceAliases)) { item.sourceAliases = data.sourceAliases; dirty = true; }
@@ -230,6 +250,7 @@ function record(id, items, source, pageCaptions, facts) {
     if (source.frameId === 0 && items.some(i => i.pornhubId && i.pornhubId !== pornhubVideoKey(state.pageUrl))) return;
     if (source.frameId === 0 && items.some(i => i.epornerId && i.epornerId !== epornerWatchId(state.pageUrl))) return;
     if (source.frameId === 0 && items.some(i => i.vimeoId && i.vimeoId !== vimeoPlayerId(state.pageUrl))) return;
+    if (source.frameId === 0 && items.some(i => i.siteMediaId) && state.pageUrl && mediaUrl(source.url) !== mediaUrl(state.pageUrl)) return;
     if (source.timeStamp && state.since && source.timeStamp < state.since) return;
     if (source.frameId === 0 && source.documentId && state.documentId && source.documentId !== state.documentId) return;
     if ((source.frameId > 0 && source.documentId) || source.verifyDocument) {
@@ -238,6 +259,7 @@ function record(id, items, source, pageCaptions, facts) {
         if ((source.documentId && frame.documentId !== source.documentId) || (!source.documentId && frame.url !== source.url) ||
             (frame.documentLifecycle && frame.documentLifecycle !== "active")) return;
         if (items.some(i => i.vimeoId && i.vimeoId !== vimeoPlayerId(frame.url))) return;
+        if (items.some(i => i.siteMediaId) && mediaUrl(source.url) !== mediaUrl(frame.url)) return;
       } else {
         // Chromium can deliver a blob frame's content script while omitting the frame from webNavigation.
         if (!source.tab || !source.documentId || !embeddedDocument.test(source.url)) return;
@@ -387,11 +409,7 @@ async function readYoutube(sender) {
   if (!expected) return;
   const target = senderTarget(sender);
   const [page] = await api.scripting.executeScript({target,world:"MAIN",func:publishedYoutubeMedia,args:[expected,null,true]});
-  const result = page?.result;
-  const items = (result?.items || []).filter(item => youtubeMediaSource(item.url)?.asset)
-    .map(item => ({...item,youtubeId:expected,youtubeFrameId:sender.frameId}));
-  const tracks = publishedYoutubeDashItem(result, expected);
-  if (tracks) items.push({...tracks,youtubeFrameId:sender.frameId});
+  const items = youtubePlaybackItems(page?.result, expected).map(item => ({...item, youtubeFrameId:sender.frameId}));
   if (items.length) await record(sender.tab.id, items, sender);
 }
 
@@ -423,6 +441,55 @@ function readYoutubeDownloads(tab, fresh = false) {
   };
   const pending = run().finally(() => youtubeTabs.delete(key));
   youtubeTabs.set(key, pending);
+  return pending;
+}
+
+async function readSiteDownloads(tab, fresh = false) {
+  const page = publicResolverPage(tab.url);
+  if (!page || /(^|\.)(?:youtube\.com|youtu\.be|youtube-nocookie\.com)$/.test(new URL(page).hostname) ||
+      (!fresh && !knownVideoPage(page))) return;
+  const state = await readCatalog(tab.id);
+  if (state.scanFrames?.[0]?.protected) return;
+  const vimeo = vimeoPlayerId(page), instagram = instagramPostCode(page);
+  const pornhub = pornhubVideoKey(page), eporner = epornerWatchId(page);
+  if (state.items.some(item => (item.frame === "frame-0" || item.frame === state.documentId) &&
+      ((vimeo && item.vimeoId === vimeo) || (instagram && item.instagramId?.startsWith("instagram/" + instagram + "/")) ||
+       (pornhub && item.pornhubId === pornhub) || (eporner && item.epornerId === eporner)))) return;
+  const key = JSON.stringify([tab.id, state.documentId || state.since, page]);
+  if (siteLookups.has(key)) return siteLookups.get(key);
+  const previous = state.siteResolution;
+  if (!fresh && previous?.page === page && previous.phase !== "loading" &&
+      Date.now() - previous.at < (previous.phase === "ready" ? 900000 : 30000)) return;
+  const active = current => mediaUrl(current.pageUrl || tab.url) === page &&
+    (!state.documentId || state.documentId === current.documentId) && state.since === current.since;
+  const status = (phase, message = "") => inOrder(catalogKey(tab.id), async () => {
+    const current = await readCatalog(tab.id);
+    if (!active(current)) return;
+    current.siteResolution = {page, phase, message, at:Date.now()};
+    await storeCatalog(tab.id, current);
+  });
+  const run = async () => {
+    await status("loading");
+    try {
+      const result = await api.runtime.sendNativeMessage("org.reelcatch.youtube", {pageUrl:page});
+      const source = resolvedSiteItem(result, page);
+      const current = await readCatalog(tab.id);
+      if (!active(current) || publicResolverPage((await pageContext(tab.id)).url) !== page) return;
+      const observed = current.items.filter(i => i.siteMediaId && !i.siteDesktop &&
+        (i.frame === "frame-0" || i.frame === current.documentId) && samePublishedPage(i.sitePage, page));
+      // A gallery can have several independent videos under one permalink. Only attach a resolver result to an identified member.
+      if (!observed.length || reconcileSiteItem(observed, source, current.documentId || "frame-0", current.documentId).current) {
+        await record(tab.id, [source], {tab, frameId:0, url:page, documentId:current.documentId,
+          timeStamp:Date.now(), verifyDocument:true});
+      }
+      await status("ready");
+    } catch (error) {
+      const missing = /native (?:messaging host|application)|specified native|no such application|host.*forbidden|included setup/i.test(error.message);
+      await status(missing ? "missing" : "error", String(error.message).slice(0,200));
+    }
+  };
+  const pending = run().finally(() => siteLookups.delete(key));
+  siteLookups.set(key, pending);
   return pending;
 }
 
@@ -462,6 +529,16 @@ async function readPlayerSources(sender, ids) {
   const target = senderTarget(sender);
   const [page] = await api.scripting.executeScript({target, world:"MAIN", func:publishedPlayerSources, args:[ids]});
   return page?.result || [];
+}
+
+async function readSiteMedia(sender) {
+  const site = publicMediaSite(sender.url);
+  if (!site) return [];
+  const timeStamp = Date.now();
+  const [page] = await api.scripting.executeScript({target:senderTarget(sender), world:"MAIN", func:publishedSiteData, args:[site]});
+  const items = siteMediaItems(page?.result, sender.url);
+  if (items.length) await record(sender.tab.id, items, {...sender, timeStamp, verifyDocument:true});
+  return items.flatMap(item => [item.url, ...(item.alternatives || []).map(s => s.url)]);
 }
 
 const pendingPornhub = new Map();
@@ -585,6 +662,7 @@ async function refreshRecipe(recipe, choice) {
       throw new Error("Reopen the original video page to get a fresh link.");
     }
     const observed = await rescan(tab.id, true);
+    if (recipe.item.siteDesktopId) await readSiteDownloads(tab, true);
     if (youtubeVideoId(tab.url)) {
       const state = await readCatalog(tab.id);
       await readYoutube({tab, frameId:0, documentId:state.documentId});
@@ -597,7 +675,8 @@ async function refreshRecipe(recipe, choice) {
   const first = await scanSource();
   try {
     const next = renewedRecipe(recipe, first.catalog, choice, first.observed);
-    if (next.item.url !== recipe.item.url || next.item.inlineDash !== recipe.item.inlineDash) return next;
+    if (next.item.url !== recipe.item.url || next.item.inlineDash !== recipe.item.inlineDash || next.item.inlineHls !== recipe.item.inlineHls ||
+        JSON.stringify(next.item.inlineHlsChildren) !== JSON.stringify(recipe.item.inlineHlsChildren)) return next;
   } catch { /* The player may still be replacing an expired address. */ }
   // Background tabs can publish their replacement on a throttled player timer.
   await new Promise(resolve => setTimeout(resolve, 2000));
@@ -642,19 +721,25 @@ async function findWatchSource(recipe, signal, recordProgress) {
     if (await usable(card) && youtubeVideoId((await pageContext(tab.id)).url) === id) return card;
   }
   const open = await api.tabs.query({url:["https://*.youtube.com/*","https://youtube.com/*"]});
+  let openSource;
   for (const tab of open.filter(t => youtubeVideoId(t.url) === id && !!t.incognito === recipe.private)) {
     signal.throwIfAborted();
     const card = await inTab(tab);
-    if (card) return {card, tab};
+    if (card?.youtubeResolved && !card.youtubePageTracks) return {card, tab};
+    if (card && (!openSource || card.hasMaster || (card.height || 0) > (openSource.card.height || 0))) openSource = {card, tab};
   }
   try {
     signal.throwIfAborted();
     const card = await playlistItem({url:pageUrl}, fetchMedia, signal, resolveYoutube);
-    if (await usable(card)) return {card};
+    if (await usable(card)) {
+      if (openSource && !card.youtubeResolved && (openSource.card.hasMaster || (openSource.card.height || 0) >= (card.height || 0))) return openSource;
+      return {card};
+    }
   } catch (error) {
     signal.throwIfAborted();
-    if (!error.playerOnly) throw error;
+    if (!openSource && !error.playerOnly) throw error;
   }
+  if (openSource) return openSource;
   // A loaded player can publish complete files or manifests absent from the watch HTML.
   // An existing watch tab belongs to the user. Never navigate, mute or close it.
   const recordPlayback = watch.recordPlayback && recordProgress;
@@ -718,6 +803,16 @@ async function prepareWatch(recipe, signal, batch, recordProgress) {
   return {...resolved, watch:recipe.watch, playlistKey:recipe.playlistKey};
 }
 
+async function selectedDownload(card, requested, pageUrl, prefs) {
+  let choice = requested.choice;
+  if (choice === "auto" && card.declaredSources?.some(s => s.url !== card.url && (s.kind === "hls" || s.kind === "dash"))) {
+    const selected = await engine({action:"group-choice", item:card, options:requested,
+      sessionOrigin:sessionFor(pageUrl, pageUrl, prefs.sessionMedia)});
+    if (typeof selected === "string" && selected) choice = selected;
+  }
+  return downloadSource(card, {...requested, choice});
+}
+
 async function makeRecipe(card, input, settings, tab, pageText, batch) {
   const placeholder = epornerPlaceholderId(card.url);
   if (placeholder) {
@@ -727,8 +822,8 @@ async function makeRecipe(card, input, settings, tab, pageText, batch) {
   const site = hostOf(mediaUrl(tab.url)) || hostOf(card.url);
   const prefs = siteSettings(settings, site);
   const requested = normalizeOptions(input, prefs);
-  const selected = downloadSource(card, requested);
-  const {manifestChildren, ...item} = selected.item;
+  const selected = await selectedDownload(card, requested, tab.url, prefs);
+  const {manifestChildren, siteInputs, ...item} = selected.item;
   if (requested.audioTags && !item.poster && tab.id != null) {
     const pictures = await pageArtwork(tab.id, card.id).catch(() => []);
     item.poster = pictures.find(url => mediaUrl(url));
@@ -752,7 +847,7 @@ async function makeRecipe(card, input, settings, tab, pageText, batch) {
   }
   const {name, saveAs, qualityLabel, choice, qualityHeight, ...transform} = requested;
   const asset = card.renditions ? card.id : signedResource(item.url) || item.url;
-  const route = card.renditions?.find(r => r.url === item.url)?.id || "";
+  const route = selected.routeId || (!card.hasMaster && card.renditions?.find(r => r.url === item.url)?.id) || "";
   const [sourceKey, outputGroup] = await Promise.all([outputKey(identity), outputKey([asset, route, transform])]);
   const savedKey = await outputKey([outputGroup, choice, choice === "auto" && item.kind !== "file" ? qualityHeight : 0]);
   let resolved = item.kind === "file" ? "source" : options.choice !== "auto" ? options.choice : "";
@@ -814,7 +909,8 @@ async function fromPanel(message) {
       const state = await readCatalog(tabId);
       if (youtubeVideoId(tab.url)) await readYoutube({tab, frameId:0, documentId:state.documentId});
     }
-    await readYoutubeDownloads(tab, !!message.fresh);
+    if (youtubeVideoId(tab.url)) await readYoutubeDownloads(tab, !!message.fresh);
+    else await readSiteDownloads(tab, !!message.fresh);
     await inOrder(catalogKey(tabId), async () => updateBadge(tabId, await readCatalog(tabId)));
     return true;
   }
@@ -831,7 +927,7 @@ async function fromPanel(message) {
   if (type === "CHECK_LINK") {
     const item = await getItem(tabId, itemId), tab = await pageContext(tabId);
     const prefs = siteSettings(await readSettings(), hostOf(tab.url));
-    const selected = downloadSource(item, normalizeOptions(message.options, prefs));
+    const selected = await selectedDownload(item, normalizeOptions(message.options, prefs), tab.url, prefs);
     return engine({action:"check", item:selected.item, options:{...selected.options, sessionOrigin:sessionFor(tab.url, selected.item.url, prefs.sessionMedia)}});
   }
   if (type === "PREVIEW_ART") return pageArtwork(tabId, itemId);
@@ -939,13 +1035,16 @@ async function fromPanel(message) {
       const ids = await addItems([item], message.options || {choice: message.choice}, await pageContext(tabId));
       return ids[0];
     }
+    const tab = await pageContext(tabId), prefs = siteSettings(await readSettings(), hostOf(tab.url));
+    const allowedOrigin = sessionFor(tab.url, tab.url, prefs.sessionMedia);
     if (type === "DETAILS") {
-      const tab = await pageContext(tabId), prefs = siteSettings(await readSettings(), hostOf(tab.url));
-      const details = await engine({action:"details", item, tracksOnly:message.tracksOnly, sessionOrigin:sessionFor(tab.url, item.url, prefs.sessionMedia)});
+      const selected = message.tracksOnly ? downloadSource(item, {choice:message.choice || "auto"}) : {item, options:{}};
+      const details = await engine({action:"details", item:selected.item, choice:selected.options.choice, tracksOnly:message.tracksOnly,
+        sessionOrigin:message.tracksOnly ? sessionFor(tab.url, selected.item.url, prefs.sessionMedia) : allowedOrigin});
       if (!message.tracksOnly) details.qualities = availableQualities(item, details.qualities);
       return details;
     }
-    return engine({action: "inspect", kind: item.kind, url: item.url, item});
+    return engine({action:"inspect", kind:item.kind, url:item.url, item, sessionOrigin:allowedOrigin});
   }
   throw new Error("Unknown panel action.");
 }
@@ -973,6 +1072,8 @@ api.runtime.onMessage.addListener((message, sender, respond) => {
     work = readInstagram(sender, message);
   } else if (message.type === "VIMEO_MEDIA" && sender.tab) {
     work = readVimeo(sender);
+  } else if (message.type === "PUBLISHED_SITE_MEDIA" && sender.tab) {
+    work = readSiteMedia(sender);
   } else if (message.type === "PUBLISHED_PLAYER_SOURCES" && sender.tab &&
       (mediaUrl(sender.url) || (sender.frameId > 0 && embeddedDocument.test(sender.url) && mediaUrl(sender.tab.url)))) {
     work = readPlayerSources(sender, message.ids);

@@ -1,5 +1,5 @@
 import {byteCount} from "./discovery.js";
-import { availableQualities, downloadSource } from "./catalog.js";
+import { alternateManifests, availableQualities, downloadSource, groupedAutoChoice, inspectCardQualities } from "./catalog.js";
 import { itemRequest, sessionFor } from "./media-request.js";
 import { mp3Rates, preferredCaption, preferredVideoChoice } from "./preferences.js";
 
@@ -40,12 +40,13 @@ export function downloadQuality(item, prefs, choices, previewHeight) {
     return resolution(item.height || choices?.[0]?.height || previewHeight) || (choices?.length ? "Original" : "");
   }
   if (!choices?.length) return "";
-  const selected = preferredVideoChoice(choices, prefs.qualityHeight);
+  const videos = choices.filter(q => !q.audio && !q.disabled);
+  const selected = preferredVideoChoice(videos.length ? videos : choices, prefs.qualityHeight);
   return selected.audio ? "Audio" : resolution(selected.height) || bitrateLabel(selected.bitrate);
 }
 
-async function inspect(item, origin, signal) {
-  const fetchMedia = itemRequest(item, origin);
+export async function inspectQualitySource(item, origin, signal) {
+  const fetchMedia = itemRequest(item, sessionFor(origin,item.url,!!origin));
   if (item.kind === "hls") return (await import("./hls.js")).inspectHls(item.url, signal, fetchMedia, {duration:item.duration});
   if (item.kind === "dash") return (await import("./dash.js")).inspectDash(item.url, signal, fetchMedia);
   let bytes;
@@ -59,8 +60,8 @@ async function inspect(item, origin, signal) {
 }
 
 function sameQuality(choices, selected) {
-  if (!selected.height || selected.id.startsWith("observed/")) return;
-  const matches = choices.filter(q => q.height === selected.height && q.width === selected.width && q.bitrate === selected.bitrate && q.label === selected.baseLabel);
+  if (!selected.height || selected.id.startsWith("observed/") || selected.id.startsWith("v-id-") || selected.routeId) return;
+  const matches = choices.filter(q => !q.disabled && q.routeId === selected.routeId && q.height === selected.height && q.width === selected.width && q.bitrate === selected.bitrate && q.label === selected.baseLabel);
   if (matches.length === 1) return matches[0];
 }
 
@@ -88,10 +89,10 @@ export function renderQualitySelect(select, state) {
 
 export function createQualityPicker(onChange, onMembers) {
   const listeners = new Set([onChange]);
-  let item, prefs, origin, inspected, previewHeight, previewDuration, pending, selected, state, error = "", visible = false, fileDetails = false;
+  let item, prefs, origin, previousRoutes = [], inspected, previewHeight, previewDuration, previewLanguage, pending, selected, state, error = "", visible = false, fileDetails = false;
 
   function updateProbe() {
-    const needsProbe = item.kind !== "file" || !(item.height || previewHeight || item.mediaType === "audio") || (fileDetails && (!item.bytes || !item.duration));
+    const needsProbe = item.kind !== "file" || alternateManifests(item).length || !(item.height || previewHeight || item.mediaType === "audio") || fileDetails;
     if (!needsProbe || (!visible && listeners.size === 1)) {
       pending?.abort();
       pending = null;
@@ -100,7 +101,8 @@ export function createQualityPicker(onChange, onMembers) {
     if (inspected || pending || error) return;
     const request = new AbortController();
     pending = request;
-    request.finished = inspect(item, origin, AbortSignal.any([request.signal, AbortSignal.timeout(15000)])).then(
+    const signal = AbortSignal.any([request.signal, AbortSignal.timeout(18000)]);
+    request.finished = inspectCardQualities(item, source => inspectQualitySource(source,origin,signal), signal).then(
       result => {
         if (request.signal.aborted) return;
         inspected = result;
@@ -118,10 +120,15 @@ export function createQualityPicker(onChange, onMembers) {
   function refresh() {
     if (!item) return;
     updateProbe();
-    const automatic = downloadQuality(item, prefs, inspected, previewHeight) || (item.kind === "file" ? "Original" : "Auto");
+    const silent = !item.renditions?.length && (item.hasAudio === false || inspected?.some(q => q.hasAudio === false));
+    const exports = silent ? [] : audioExports;
+    const preference = silent && isAudioFormat(prefs.format) ? {...prefs,format:"source"} : prefs;
+    const defaultChoice = inspected && groupedAutoChoice(item,inspected,preference);
     const fixed = item.kind === "file" || inspected?.[0]?.id === "source";
     const qualities = availableQualities(item, inspected).filter(q => q.id !== "source");
-    const current = selected && (audioExports.find(q => q.id === selected.id) || qualities.find(q => q.id === selected.id)
+    const best = qualities.find(q => defaultChoice && q.id === defaultChoice);
+    const automatic = (best && shortLabel(best)) || downloadQuality(item, preference, inspected, previewHeight) || (item.kind === "file" ? "Original" : "Auto");
+    const current = selected && (exports.find(q => q.id === selected.id) || qualities.find(q => !q.disabled && q.id === selected.id)
       || qualities.find(q => q.observedId === selected.id || (!item.hasMaster && q.id === selected.observedId))
       || sameQuality(qualities, selected));
     if (current) selected = {...current, baseLabel:current.baseLabel || current.label};
@@ -129,11 +136,11 @@ export function createQualityPicker(onChange, onMembers) {
     let autoLabel = "Automatic · " + (automatic === "Auto" ? prefer : automatic);
     if (fixed && !qualities.length) autoLabel = automatic === "Original" ? "Original quality" : automatic + " · Original";
     const duration = inspected?.find(q => q.duration > 0)?.duration || item.duration || previewDuration;
-    const videos = qualities.filter(q => !q.audio);
-    const auto = qualities.length ? preferredVideoChoice(videos.length ? videos : qualities, prefs.qualityHeight) : inspected?.[0];
+    const usable = qualities.filter(q => !q.disabled), videos = usable.filter(q => !q.audio);
+    const auto = best || (usable.length ? preferredVideoChoice(videos.length ? videos : usable, prefs.qualityHeight) : inspected?.[0]);
     const live = inspected?.some(q => q.live);
     const locked = (item.epornerLoginHeights || []).map(h => ({id:"site-login/"+h,label:h+"p · Sign in on Eporner to download there",disabled:true}));
-    const entries = [{id:"auto", label:autoLabel}, ...qualities, ...locked, ...audioExports].map(q => {
+    const entries = [{id:"auto", label:autoLabel}, ...qualities, ...locked, ...exports].map(q => {
       const choice = q.id === "auto" ? auto : q;
       const format = q.format || (q.id === "auto" && prefs.format);
       const bitrate = format === "mp3" ? (q.mp3Kbps || 192) * 1000
@@ -148,25 +155,32 @@ export function createQualityPicker(onChange, onMembers) {
     }
     if (pending && item.kind !== "file") entries.push({id:"loading",label:"Loading qualities…",disabled:true});
     if (error && item.kind !== "file") entries.push({id:"error",label:"Could not read the playlist qualities",disabled:true});
-    let format = prefs.format;
+    let format = preference.format;
     if (selected?.format) format = selected.format;
     else if (selected?.audio) format = isAudioFormat(format) ? format : "m4a";
     else if (selected && isAudioFormat(format)) format = "source";
-    state = {entries, format, audioSelected:!!(selected?.audio || selected?.format), value:selected?.id || "auto", label:selected ? shortLabel(selected) : automatic,
-      live:!!inspected?.length && inspected.every(q => q.live), error, unavailable:!!selected && !current};
+    state = {entries, format, defaultChoice, silent, audioSelected:!!(selected?.audio || selected?.format), value:selected?.id || "auto", label:selected ? shortLabel(selected) : automatic,
+      live:selected && !selected.format ? !!current?.live : best ? !!best.live : !!inspected?.length && inspected.every(q => q.live),
+      error, unavailable:!!selected && !current};
     for (const listener of listeners) listener(state);
   }
   return {
     update(next, settings, pageUrl) {
-      const nextOrigin = sessionFor(pageUrl, next.url, settings.sessionMedia);
-      if (item?.url !== next.url || item?.kind !== next.kind || item?.inlineDash !== next.inlineDash || origin !== nextOrigin) {
+      const nextOrigin = sessionFor(pageUrl,pageUrl,settings.sessionMedia);
+      const routes = alternateManifests(next);
+      const sameChildren = (a = [], b = []) => a.length === b.length && a.every((child,i) => child.url === b[i].url && child.body === b[i].body);
+      const sameRoutes = routes.length === previousRoutes.length && routes.every((route,i) => {
+        const prev = previousRoutes[i];
+        return ["id","url","kind","width","height","inlineHls","inlineDash"].every(k => route[k] === prev[k]) && sameChildren(route.inlineHlsChildren,prev.inlineHlsChildren);
+      });
+      if (item?.url !== next.url || item?.kind !== next.kind || item?.inlineDash !== next.inlineDash || item?.inlineHls !== next.inlineHls || !sameChildren(item?.inlineHlsChildren,next.inlineHlsChildren) || !sameRoutes || origin !== nextOrigin) {
         pending?.abort();
         pending = null;
         inspected = undefined;
         previewHeight = 0; previewDuration = 0; fileDetails = false;
         error = "";
       }
-      item = next; prefs = settings; origin = nextOrigin;
+      item = next; prefs = settings; origin = nextOrigin; previousRoutes = routes;
       refresh();
     },
     setVisible(value) { visible = value; refresh(); },
@@ -188,12 +202,25 @@ export function createQualityPicker(onChange, onMembers) {
     downloadOptions(format = state.format, language = prefs.audioLanguage) {
       if (state.unavailable) throw new Error(pending ? "Checking whether this quality is still available. Try again in a moment." : "This quality is unavailable. Choose another quality to download.");
       if (isAudioFormat(format)) {
+        if (state.silent) throw new Error("This source contains no audio track.");
         const tracks = state.entries.filter(q => q.audio && !q.disabled);
         const track = selected && !selected.format ? selected : preferredCaption(tracks, language || "");
-        return {choice:track?.id || "auto", format, qualityLabel:format.toUpperCase(), ...(format === "mp3" ? {mp3Kbps:selected?.mp3Kbps || 192} : {})};
+        return {choice:track?.id || state.defaultChoice || "auto", format, qualityLabel:format.toUpperCase(), ...(format === "mp3" ? {mp3Kbps:selected?.mp3Kbps || 192} : {})};
       }
-      if (!selected || selected.format) return {};
+      if (!selected || selected.format) {
+        if (state.silent && isAudioFormat(prefs.format)) return {choice:"auto",format,qualityLabel:state.label};
+        return state.defaultChoice && state.defaultChoice !== "auto" ? {choice:state.defaultChoice,qualityLabel:state.label} : {};
+      }
       return {choice:selected.id, qualityLabel:shortLabel(selected), ...(format !== prefs.format ? {format} : {})};
+    },
+    setPreviewLanguage(language) { previewLanguage = language; },
+    previewSelection(language = previewLanguage || prefs.audioLanguage) {
+      if (state.unavailable) throw new Error("This quality is unavailable. Choose another quality to preview.");
+      const choice = this.downloadOptions(state.format,language).choice;
+      if (!choice || choice === "auto") return null;
+      const route = downloadSource(item,{choice});
+      return {...route.item, previewChoice:route.options.choice, previewAudioLanguage:language,
+        previewOrigin:sessionFor(origin,route.item.url,!!origin)};
     },
     noteHeight(url, height, duration) {
       if (url !== item?.url) return;

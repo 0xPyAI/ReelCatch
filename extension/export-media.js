@@ -128,7 +128,11 @@ export function inspectFileQuality(source, signal, fetchMedia) {
       if (bytesRead > 2 * 1024 * 1024) input.dispose();
     });
     const video = await input.getPrimaryVideoTrack();
-    if (video) return [{id: "source", height: await video.getDisplayHeight(), duration:await input.getDurationFromMetadata([video]).catch(() => null)}];
+    if (video) {
+      const height = await video.getDisplayHeight(), duration = await input.getDurationFromMetadata([video]).catch(() => null);
+      const hasAudio = await input.getPrimaryAudioTrack().then(track => !!track, () => undefined);
+      return [{id:"source",height,duration,hasAudio}];
+    }
     const audio = await input.getPrimaryAudioTrack();
     return audio ? [{id:"source", audio:true, duration:await input.getDurationFromMetadata([audio]).catch(() => null)}] : [];
   });

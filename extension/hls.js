@@ -3,6 +3,8 @@ import {
   Mp4OutputFormat, Output, StreamTarget, UrlSource,
 } from "./vendor/mediabunny.mjs";
 import {byteCount} from "./discovery.js";
+import {signedResource} from "./catalog.js";
+import {outputKey} from "./output-key.js";
 import { preferredVideoChoice } from "./preferences.js";
 
 const MAX_PLAYLIST_BYTES = 8 * 1024 * 1024;
@@ -141,7 +143,7 @@ async function readPlaylist(url, signal, {inherited = new Map(), cache = "defaul
     cache,
     signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
   });
-  const finalUrl = httpUrl(response.url);
+  const finalUrl = httpUrl(response.url || url);
   const raw = (await playlistText(response)).trim().split(/\r\n|[\r\n]/);
   if (raw[0].trim() !== "#EXTM3U") {
     throw new Error("The site did not return an HLS playlist.");
@@ -189,8 +191,9 @@ function assertMediaPlaylist({ lines }, allowLive = false) {
   }
 }
 
-function choices(playlist) {
+async function choices(playlist) {
   const variants = [];
+  const descriptions = new Map(), sizes = new Map();
   for (const [index, line] of playlist.lines.entries()) {
     if (!line.startsWith("#EXT-X-STREAM-INF:")) continue;
     const path = playlist.lines[index + 1];
@@ -204,18 +207,42 @@ function choices(playlist) {
     const fps = Number(fields.get("FRAME-RATE"));
     if (fps > 0) labels.push(fps + " fps");
     const codecs = (fields.get("CODECS") || "").split(",").map(value => value.trim().split(".")[0]);
+    const audio = !height && !fields.has("VIDEO") && codecs.every(value => /^(?:mp4a|aac|ac-3|ec-3|opus|flac|alac|mp3)$/i.test(value));
     const codec = codecs.find(value => /^(?:avc[13]|hev1|hvc1|dvhe|dvh1|av01|vp09|vp9|vp8|mp4v|theora)$/i.test(value)) || codecs[0];
     if (codec) labels.push(codec);
     if (bitrate >= 1e6) labels.push(`${Number((bitrate / 1e6).toFixed(2))} Mbps`);
     else if (bitrate > 0) labels.push(`${Math.round(bitrate / 1000)} kbps`);
+    const description = fields.get("STABLE-VARIANT-ID") || JSON.stringify([...fields].sort(([a],[b]) => a.localeCompare(b)));
+    descriptions.set(description, (descriptions.get(description) || 0) + 1);
+    const size = [height || 0,bitrate].join("-");
+    sizes.set(size,(sizes.get(size) || 0) + 1);
     variants.push({
       id: `v-${variants.length}-${height || 0}-${bitrate}`, label: labels.join(" · ") || `Quality ${variants.length + 1}`,
-      width, height:height || 0, bitrate, fields, line, url: httpUrl(path, playlist.url),
+      width, height:height || 0, bitrate, audio, description, size, fields, line, url: httpUrl(path, playlist.url),
     });
   }
-  if (variants.length) return variants.sort((a, b) => b.height - a.height || b.bitrate - a.bitrate);
+  if (variants.length) {
+    await Promise.all(variants.map(async variant => {
+      // Keep old bare quality IDs when dimensions and bitrate already distinguish each stream.
+      if (sizes.get(variant.size) === 1 && [...variant.fields.keys()].every(k => ["RESOLUTION","BANDWIDTH","AVERAGE-BANDWIDTH"].includes(k))) return;
+      const duplicate = descriptions.get(variant.description) > 1;
+      variant.id = "v-id-" + await outputKey([variant.description, duplicate ? signedResource(variant.url) || variant.url : ""]);
+    }));
+    return variants.sort((a, b) => Number(a.audio) - Number(b.audio) || b.height - a.height || b.bitrate - a.bitrate);
+  }
   assertMediaPlaylist(playlist, true);
   return [{ id: "source", label: "Source quality", url: playlist.url }];
+}
+
+function selectedVariant(variants, choice, ceiling) {
+  if (!choice || choice === "auto") return preferredVideoChoice(variants, ceiling);
+  const match = variants.find(v => v.id === choice);
+  if (match) return match;
+  const legacy = /^v-\d+-(\d+)-(\d+)$/.exec(choice);
+  if (!legacy) return;
+  // An old positional ID has no codec information. Only restore it when the original size/rate identifies one track.
+  const same = variants.filter(v => v.height === Number(legacy[1]) && v.bitrate === Number(legacy[2]));
+  if (same.length === 1) return same[0];
 }
 
 function audioPlaylists(playlist) {
@@ -262,7 +289,7 @@ async function sampleVodBitrate(playlist, signal, fetchMedia = anonymousFetch) {
 
 export async function inspectHls(url, signal, fetchMedia, details = false) {
   const playlist = await readPlaylist(url, signal, {fetchMedia});
-  const variants = choices(playlist);
+  const variants = await choices(playlist);
   let sample = playlist;
   if (details && variants[0].line && !(details.duration > 0)) {
     const budget = AbortSignal.timeout(3500);
@@ -273,15 +300,14 @@ export async function inspectHls(url, signal, fetchMedia, details = false) {
   const live = details && sample?.lines.some(line => line.startsWith("#EXTINF:")) && !sample.lines.includes("#EXT-X-ENDLIST");
   const sampledRate = details && !variants[0].bitrate && sample?.lines.includes("#EXT-X-ENDLIST")
     ? await sampleVodBitrate(sample, signal, fetchMedia) : 0;
-  const results = variants.map(({ id, label, line, url, width, height, bitrate, fields }) => {
+  const results = variants.map(({ id, label, line, url, width, height, bitrate, audio }) => {
     const quality = {id, label};
     if (line) quality.url = url;
     if (width > 0) quality.width = width;
     if (height > 0) quality.height = height;
     if (bitrate > 0) quality.bitrate = bitrate;
     else if (id === variants[0].id && sampledRate > 0) quality.outputBitrate = sampledRate;
-    const codecs = fields?.get("CODECS")?.split(",");
-    if (!height && codecs?.every(codec => /^(?:mp4a|aac|ac-3|ec-3|opus|flac|alac)(?:\.|$)/i.test(codec.trim()))) quality.audio = true;
+    if (audio) quality.audio = true;
     if (!line && !playlist.lines.includes("#EXT-X-ENDLIST")) quality.live = true;
     return quality;
   }).concat(audioPlaylists(playlist));
@@ -290,10 +316,9 @@ export async function inspectHls(url, signal, fetchMedia, details = false) {
 
 export async function hlsSamples(url, options, signal, fetchMedia) {
   const root = await readPlaylist(url, signal, {fetchMedia});
-  const variants = choices(root);
+  const variants = await choices(root);
   const track = options.choice?.startsWith("audio-hls/") && audioPlaylists(root).find(t => t.id === options.choice);
-  const variant = track || (options.choice && options.choice !== "auto" ? variants.find(v => v.id === options.choice)
-    : preferredVideoChoice(variants, options.qualityHeight));
+  const variant = track || selectedVariant(variants, options.choice, options.qualityHeight);
   if (!variant) throw new Error("The selected HLS quality is no longer listed.");
   const urls = new Set([variant.url]);
   if (variant.line) for (const type of ["VIDEO","AUDIO"]) {
@@ -318,14 +343,16 @@ export async function hlsSamples(url, options, signal, fetchMedia) {
   return samples;
 }
 
-export async function inspectHlsTracks(url, signal, fetchMedia) {
+export async function inspectHlsTracks(url, signal, fetchMedia, choice) {
   const playlist = await readPlaylist(url, signal, {fetchMedia});
+  const group = choice && choice !== "auto" && !choice.startsWith("audio-hls/")
+    ? selectedVariant(await choices(playlist), choice)?.fields?.get("AUDIO") : undefined;
   const languages = new Map();
   for (const line of playlist.lines) {
     if (!line.startsWith("#EXT-X-MEDIA:")) continue;
     const fields = attributes(line);
     const language = fields.get("LANGUAGE")?.trim();
-    if (fields.get("TYPE") === "AUDIO" && language && !languages.has(language.toLowerCase())) {
+    if (fields.get("TYPE") === "AUDIO" && (!group || fields.get("GROUP-ID") === group) && language && !languages.has(language.toLowerCase())) {
       languages.set(language.toLowerCase(), {language, label: fields.get("NAME") || language});
     }
   }
@@ -667,6 +694,36 @@ async function audioForInput(input, video, preference) {
   return video ? video.getPrimaryPairableAudioTrack() : input.getPrimaryAudioTrack();
 }
 
+function variantMaster(playlist, variant, language) {
+  const lines = ["#EXTM3U"], children = new Set([variant.url]);
+  for (const [name,value] of playlist.definitions) lines.push('#EXT-X-DEFINE:NAME="' + name + '",VALUE="' + value + '"');
+  for (const type of ["AUDIO","VIDEO"]) {
+    const rendition = preferredRendition(playlist, variant, type, language);
+    if (!rendition) continue;
+    const path = rendition.fields.get("URI");
+    if (path) {
+      const url = httpUrl(path,playlist.url);
+      children.add(url);
+      lines.push(replaceUri(rendition.line,url));
+    } else lines.push(rendition.line);
+  }
+  lines.push(variant.line,variant.url);
+  return {children, text:lines.join("\n") + "\n"};
+}
+
+// Give an explicit preview the selected variant and its matching soundtrack, keeping relative child playlists on their real URLs.
+export async function hlsPreviewSource(url, choice, language, signal, fetchMedia) {
+  const root = await readPlaylist(url,signal,{fetchMedia});
+  if (choice.startsWith("audio-hls/")) {
+    const track = audioPlaylists(root).find(q => q.id === choice);
+    if (!track) throw new Error("This HLS soundtrack is no longer available.");
+    return {url:track.url};
+  }
+  const variant = selectedVariant(await choices(root),choice);
+  if (!variant) throw new Error("This HLS quality is no longer available.");
+  return variant.line ? {manifest:variantMaster(root,variant,language).text} : {url:variant.url};
+}
+
 async function createInput(playlist, variant, signal, settings) {
   const buffers = new Map();
   const resources = new Map();
@@ -675,25 +732,11 @@ async function createInput(playlist, variant, signal, settings) {
   const media = new Map();
   let master;
   if (variant.line) {
-    const rootLines = ["#EXTM3U"];
-    const children = new Set([variant.url]);
-    for (const type of ["AUDIO", "VIDEO"]) {
-      const rendition = preferredRendition(playlist, variant, type, settings.audioLanguage);
-      if (!rendition) continue;
-      const path = rendition.fields.get("URI");
-      if (path) {
-        const url = httpUrl(path, playlist.url);
-        children.add(url);
-        rootLines.push(replaceUri(rendition.line, url));
-      } else {
-        rootLines.push(rendition.line);
-      }
-    }
+    const {children,text} = variantMaster(playlist,variant,settings.audioLanguage);
     const snapshots = await Promise.all(Array.from(children, async url =>
       [url, await readPlaylist(url, signal, {inherited: playlist.definitions, fetchMedia: settings.fetchMedia})]));
     for (const [url, child] of snapshots) media.set(url, child);
-    rootLines.push(variant.line, variant.url);
-    master = encode(rootLines.join("\n"));
+    master = encode(text);
   } else {
     media.set(playlist.url, playlist);
   }
@@ -757,9 +800,8 @@ export async function saveHls(url, choiceId, writable, settings = {}) {
       if (track.language) settings = {...settings, audioLanguage:track.language};
       choiceId = "auto";
     }
-    const options = choices(playlist);
-    const variant = !choiceId || choiceId === "auto"
-      ? preferredVideoChoice(options, settings.qualityHeight) : options.find(item => item.id === choiceId);
+    const options = await choices(playlist);
+    const variant = selectedVariant(options, choiceId, settings.qualityHeight);
     if (!variant) throw new Error("This quality is no longer available. Refresh the list of qualities.");
     settings.onChoice?.(audioChoice || variant.id, variant);
     ({input, recording, duration} = await createInput(playlist, variant, active, settings));

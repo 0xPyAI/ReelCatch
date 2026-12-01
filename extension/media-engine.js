@@ -1,5 +1,7 @@
 import { outputDetails, preferredCaption, preferredVideoChoice } from "./preferences.js";
 import { itemRequest } from "./media-request.js";
+import {groupedAutoChoice, inspectCardQualities} from "./catalog.js";
+import {inspectQualitySource} from "./quality.js";
 
 import {createCheckpoint} from "./checkpoint.js";
 import {audioMetadata} from "./audio-tags.js";
@@ -101,14 +103,14 @@ function transferGate() {
   };
 }
 
-async function inspectDetails(item, sessionOrigin, tracksOnly) {
+async function inspectDetails(item, sessionOrigin, tracksOnly, choice) {
   const signal = AbortSignal.timeout(18000);
   const fetchMedia = itemRequest(item, sessionOrigin);
   const stream = item.kind === "file" ? null : await backend(item.kind);
   const {listCaptions} = await import("./captions.js");
   const [qualities, audio, captions] = await Promise.allSettled([
-    stream && !tracksOnly ? stream.inspect(item.url, signal, fetchMedia) : [],
-    stream ? stream.tracks(item.url, signal, fetchMedia) : directAudioTracks(item.url, signal, fetchMedia),
+    !tracksOnly ? inspectCardQualities(item,source => inspectQualitySource(source,sessionOrigin,signal),signal) : [],
+    stream ? stream.tracks(item.url, signal, fetchMedia, choice) : directAudioTracks(item.url, signal, fetchMedia),
     listCaptions(item, signal, fetchMedia)
   ]);
   const value = result => result.status === "fulfilled" ? result.value : [];
@@ -308,22 +310,24 @@ async function save(message, task, publish) {
 }
 
 export async function handleMedia(message, publish) {
+  if (message.action === "group-choice" || message.action === "inspect") {
+    const signal = AbortSignal.timeout(18000), item = message.item || {kind:message.kind,url:message.url};
+    const rows = await inspectCardQualities(item,source => inspectQualitySource(source,message.sessionOrigin,signal),signal);
+    return message.action === "group-choice" ? groupedAutoChoice(item,rows,message.options) : rows;
+  }
   if (message.action === "resolution") {
     const {item, options} = message, signal = AbortSignal.timeout(12000), request = itemRequest(item, options.sessionOrigin);
     if (item.kind === "dash") return (await import("./dash.js")).resolveDashQuality(item.url, options, signal, request);
     const variants = await (await import("./hls.js")).inspectHls(item.url, signal, request);
-    return preferredVideoChoice(variants.filter(v => !v.id.startsWith("audio-hls/")), options.qualityHeight).id;
+    const streams = variants.filter(v => !v.id.startsWith("audio-hls/")), videos = streams.filter(v => !v.audio);
+    return preferredVideoChoice(videos.length ? videos : streams, options.qualityHeight).id;
   }
   if (message.action === "check") {
     const {checkLink} = await import("./link-check.js");
     return checkLink(message.item, message.options, AbortSignal.timeout(18000), itemRequest(message.item, message.options.sessionOrigin));
   }
   if (message.action === "active") return [...tasks.keys()];
-  if (message.action === "details") return inspectDetails(message.item, message.sessionOrigin, message.tracksOnly);
-  if (message.action === "inspect") {
-    const {inspect} = await backend(message.kind);
-    return inspect(message.url, AbortSignal.timeout(30000), itemRequest(message.item));
-  }
+  if (message.action === "details") return inspectDetails(message.item, message.sessionOrigin, message.tracksOnly,message.choice);
   if (message.action === "start") {
     if (!/^[a-f0-9-]{36}$/.test(message.id)) throw new Error("Invalid download identifier.");
     if (!tasks.has(message.id)) {

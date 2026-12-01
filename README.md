@@ -24,9 +24,9 @@ The film frames in these screenshots are licensed under Creative Commons Attribu
 
 ## Install or update
 
-**Download ReelCatch 2.4.6** and extract the whole ZIP into a folder you plan to keep. It contains the Chromium extension, Firefox add-on and YouTube resolver. [https://github.com/0xPyAI/ReelCatch/releases/download/v2.4.6/reelcatch-2.4.6.zip](https://github.com/0xPyAI/ReelCatch/releases/download/v2.4.6/reelcatch-2.4.6.zip)
+**Download ReelCatch 2.4.7** and extract the whole ZIP into a folder you plan to keep. It contains the Chromium extension, Firefox add-on and media resolver. [https://github.com/0xPyAI/ReelCatch/releases/download/v2.4.7/reelcatch-2.4.7.zip](https://github.com/0xPyAI/ReelCatch/releases/download/v2.4.7/reelcatch-2.4.7.zip)
 
-Load ReelCatch in your browser to save media files and supported HLS and DASH streams. For additional YouTube qualities, run the included setup once for your desktop account. Both browsers share the resolver. Setup needs internet access to install yt-dlp from its official release and verify its SHA-256 checksum.
+Load ReelCatch in your browser to save media files and supported HLS and DASH streams. Run the included setup for additional qualities on YouTube and other supported public video pages. If you used the YouTube-only helper from 2.4.6 or earlier, run setup again to update it. Both browsers share the resolver. Setup downloads yt-dlp from its official release and verifies its SHA-256 checksum.
 
 - **Windows x64** — Double-click `Setup.cmd` in the extracted folder.
 - **macOS or Linux** — With Python 3.11 or newer installed, open a terminal in the extracted folder and run `sh Setup.sh`.
@@ -47,11 +47,17 @@ Load ReelCatch in your browser to save media files and supported HLS and DASH st
 
 ## YouTube downloads
 
+The watch page and playlist downloader can both pair separate video and audio tracks published by the player. On a playlist, select the videos and quality you want, then click **Download selected**.
+
 ReelCatch reads the current player's published manifests. When the player supplies complete adaptive video and audio URLs directly, ReelCatch can pair those tracks in the browser. The bundled desktop resolver uses yt-dlp to find additional downloadable streams, including on watch pages that expose only a low-resolution file. Running setup again updates yt-dlp. [https://github.com/yt-dlp/yt-dlp](https://github.com/yt-dlp/yt-dlp)
 
 Open the watch page, click **Scan again**, choose a quality beside **Download**, and click **Download**. The dropdown lists the resolutions the source supplies. **More download options** includes the available audio languages. ReelCatch downloads the selected video and soundtrack and combines them in the browser. You can leave the player paused.
 
 ## Work with media
+
+When a player publishes several playlists for one video, the quality dropdown includes the available renditions from each. Select a resolution beside **Download** or choose a soundtrack under **More download options**. Preview, link check and download all use your selection. **Automatic** prefers a video rendition when one is available.
+
+On public video pages, **Scan again** also asks the installed desktop resolver for formats supported by that site's yt-dlp reader. For example, an OK.ru post can supply its streaming playlist and direct MP4 files on the same card. Each video in a feed or carousel keeps its own card.
 
 | To | In ReelCatch |
 | --- | --- |
@@ -76,6 +82,12 @@ Open the watch page, click **Scan again**, choose a quality beside **Download**,
 Subfolders are relative to the browser’s Downloads directory. A filename template can use a title, site, date, time, format, quality label, or text matched by a site-specific CSS selector. Settings can be exported and imported as JSON.
 
 ## Compatibility and local data
+
+On Windows, ReelCatch 2.4.7 found 74 entries in the linked YouTube playlist. Chromium and Firefox both downloaded the selected “ORDER FLOW: Trading Setups Book (FREE DOWNLOAD)” entry as a 640 × 360 H.264 file with stereo English AAC. The entire three-minute file decoded in both tests. Firefox also saved the full 71-minute watch video at 3840 × 2160 with AV1 video and stereo AAC. [https://www.youtube.com/playlist?list=PLeqqhqnIoka_-HXyzUYJHToxVzqZWoM-l](https://www.youtube.com/playlist?list=PLeqqhqnIoka_-HXyzUYJHToxVzqZWoM-l) · [https://www.youtube.com/watch?v=8peJK-8BSQA](https://www.youtube.com/watch?v=8peJK-8BSQA)
+
+On OK.ru, the “Big Buck Bunny” card offered eight file resolutions up to 2160p. Its complete 144p MP4 decoded with video and audio. The installed resolver also returned the public HLS, DASH and MP4 sources for Brightcove’s “yachats” player. [https://ok.ru/video/8540390816](https://ok.ru/video/8540390816) · [https://players.brightcove.net/1507807800001/default_default/index.html?videoId=6071787405001](https://players.brightcove.net/1507807800001/default_default/index.html?videoId=6071787405001)
+
+On Bilibili, Chromium saved the full nine-minute 360p selection using the player’s published CDN and finite byte ranges. The output decoded at 640 × 360 with H.264 video and stereo AAC. On media.ccc.de, the “Closing - Day 2” card included the 1080p MP4, both 576p files and both audio encodings. [https://www.bilibili.com/video/BV13x41117TL/](https://www.bilibili.com/video/BV13x41117TL/) · [https://media.ccc.de/v/sps26-110881-closing-day-2](https://media.ccc.de/v/sps26-110881-closing-day-2)
 
 On Windows, ReelCatch 2.4.6 saved test files with H.264 video and AAC audio from extensionless URLs, HLS and DASH in Chromium and Firefox. Brightcove’s public “yachats” player showed one card with HLS up to 1080p, DASH and a direct 720p MP4. Its 270p HLS download decoded with picture and sound for 60 seconds. [https://players.brightcove.net/1507807800001/default_default/index.html?videoId=6071787405001](https://players.brightcove.net/1507807800001/default_default/index.html?videoId=6071787405001)
 
@@ -103,12 +115,14 @@ ReelCatch 2.3.0 was tested on Windows with Brave 1.100, Chrome 158, Edge 158 and
 - On Instagram feeds, ReelCatch checks links on the loaded posts and collects their published video slides. A public permalink lookup is available for posts with a video player on the page.
 - On Eporner watch pages, ReelCatch checks the site's download links, groups MP4 files by resolution and labels AV1 encodings. Qualities that lead to the site's sign-in page are labelled in the menu. **Retry** also repairs older downloads that used an Eporner placeholder URL.
 - On Pornhub watch pages, ReelCatch shows one card for the current video, with the available MP4 and streaming qualities beside **Download**. Keep the video tab open until the download finishes. ReelCatch also detects the player in embedded videos.
+- ReelCatch reads media published by players on Facebook, Threads, Bilibili, VK, Kick, OK.ru, Canva, iQIYI and TwitCasting. The formats, captions and languages available depend on the particular post and what its player supplies.
+- On Bilibili, each video or audio track keeps its publisher-provided CDN alternatives. When the CDN serves the file in byte ranges, ReelCatch checks the ranges as it assembles the download. On media.ccc.de, a recording’s direct downloads, audio files and player mirrors share one card. [https://www.bilibili.com/video/BV13x41117TL/](https://www.bilibili.com/video/BV13x41117TL/) · [https://media.ccc.de/v/sps26-110881-closing-day-2](https://media.ccc.de/v/sps26-110881-closing-day-2)
 - **Scan again** checks each accessible frame, including inline frames, open web components, lazy media attributes, player playlists, and earlier media requests. Encodings declared together in one player's source list share a card and a quality menu.
 - Vimeo embeds can list their published playlists, progressive files and captions before playback. Alternate CDN addresses for the same clip share a card. ReelCatch also reads the current sources from JW Player and Video.js, recognizes HLS, DASH and progressive URLs declared together in player JSON, and follows local Schema.org references to a video's encodings.
 - For extensionless requests, ReelCatch checks media response headers and filename or MIME hints. When a player fetches an untyped playlist from a manifest-like URL, ReelCatch reads a small anonymous sample to confirm HLS or DASH. Nested playlist entries stay with their parent video when the relationships are unambiguous.
 - When a playing HTTP video or audio file has no recognizable filename or media type, ReelCatch can identify its format from the first 512 bytes using an anonymous range request. Players that use temporary blob URLs need an underlying media file or supported playlist.
 - The thumbnail can come from a video poster, the image attached to a media link, publisher-supplied metadata, or a frame from the matching video. When artwork is missing, visible video tiles can briefly read the source to draw a still. Generated frames stay in the open panel. Direct, HLS and DASH previews depend on browser codec support and source availability.
-- HLS supports finished MPEG-TS and fragmented MP4 playlists, separate audio renditions, byte ranges, and standard AES-128 identity keys delivered by the source. Live recording needs complete segments. DASH supports static, single-period MP4 representations, including separate video and audio.
+- HLS supports finished MPEG-TS and fragmented MP4 playlists, separate audio renditions, byte ranges, and standard AES-128 identity keys delivered by the source. Live recording needs complete segments. DASH supports static, single-period MP4 and WebM representations, including separate video and audio. The quality menu lists DASH tracks whose segment addressing ReelCatch can read.
 - Caption sources include HTML text tracks, HLS WebVTT, and supported DASH WebVTT and TTML tracks. Source captions must be available as text. Live captions, image-based subtitles, and closed captions painted into the video are outside the current capture path.
 - Container changes copy compatible tracks and use available browser codecs where conversion is needed. MP3 and AAC software encoders ship in the extension. Video transcoding availability depends on the browser and the machine. An existing subtitle inside a source file is preserved by an original-file download. When converting, select an available text track to include it.
 - Stream fetches are anonymous by default. An optional site rule uses the regular browser session when the detected media and page share the same HTTPS origin. Other origins stay anonymous. ReelCatch does not read cookies or replay custom authorization headers. Browser cookie policy still applies. DRM license processing is outside the supported formats.

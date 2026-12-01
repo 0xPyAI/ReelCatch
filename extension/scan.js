@@ -10,6 +10,9 @@
   const pornhub = /(^|\.)pornhub\.(com|org|net)$/i.test(location.hostname);
   const eporner = /^(?:www\.)?eporner\.com$/i.test(location.hostname);
   const vimeo = location.hostname === 'player.vimeo.com';
+  const ccc = location.origin === 'https://media.ccc.de';
+  const sitePublisher = ccc || /(?:^|\.)(?:facebook\.com|fb\.watch|threads\.(?:net|com)|bilibili\.(?:com|tv)|vk\.(?:com|ru)|vkvideo\.ru|kick\.com|ok\.ru|canva\.com|iq\.com|twitcasting\.tv|sociofyme\.com|chaturbate\.(?:com|eu|global)|osmosis\.org)$/i.test(location.hostname);
+  const taiav = /(?:^|\.)taiav\.com$/i.test(location.hostname);
   const libraryPlayer = '.jwplayer[id],.video-js[id],video-js[id]';
   const selector = [libraryPlayer, 'video', 'audio', 'source', 'track', 'a[href]', 'meta[property^="og:video" i]', 'meta[property^="og:audio" i]',
     'meta[name^="og:video" i]', 'meta[name^="og:audio" i]', '[itemprop~="contentUrl" i]',
@@ -29,6 +32,7 @@
   let pornhubDirty = pornhub;
   let epornerDirty = eporner;
   let vimeoDirty = vimeo;
+  let publisherDirty = sitePublisher, publisherAfter = 0, publisherTimer;
   let timer;
   let lastScan;
   let lastPageCaptions = '[]';
@@ -51,6 +55,23 @@
     if (!url) return false;
     return linkExtension.test(url.pathname) || /^(?:audio\/|video\/|application\/(?:dash\+xml|(?:vnd\.apple\.|x-)?mpegurl|mp4))/i.test(mime || '') ||
       (url.search && ['filename','file','download'].some(key => linkExtension.test(url.searchParams.get(key) || '') && !/[:/\\]/.test(url.searchParams.get(key))));
+  }
+
+  function schemaContentUrl(value) {
+    if (!ccc || !/^\/v\/[\w-]+\/?$/.test(location.pathname) || typeof value !== 'string' ||
+        !/^(?:\.\/)?[^/?#\\]+\.(?:mp4|webm|m4v|ogv|mp3|m4a|ogg|opus)$/i.test(value)) return value;
+    const players = document.querySelectorAll('.player video');
+    if (players.length !== 1 || !/^\d{1,17}$/.test(players[0].getAttribute('data-id') || '')) return value;
+    const main = players[0].closest('main');
+    if (!main || main.querySelectorAll('.downloads').length !== 1) return value;
+    const basename = value.replace(/^\.\//, '');
+    const matches = new Set();
+    for (const link of main.querySelectorAll('.downloads a.download[href]')) {
+      const url = mediaUrl(link.href);
+      if (url?.origin === 'https://cdn.media.ccc.de' && url.pathname.split('/').at(-1) === basename) matches.add(url.href);
+    }
+    if (!matches.size) return value;
+    return matches.size === 1 ? matches.values().next().value : '';
   }
 
   function add(changes, url, fields, rank, player = false) {
@@ -127,7 +148,8 @@
 
   function inspectPlayer(player, changes) {
     const title = player.getAttribute('title') || player.getAttribute('aria-label') || '';
-    const fields = { title: title || document.title, captions: captionsOf(player), poster: player.getAttribute('poster') || player.getAttribute('data-poster') };
+    const fields = { title: title || document.title, captions: captionsOf(player), poster: player.getAttribute('poster') || player.getAttribute('data-poster') ||
+      (taiav ? socialImage() : undefined) };
     const rank = title ? 3 : 1;
     const current = mediaUrl(player.currentSrc);
     const source = mediaUrl(player.getAttribute('src'));
@@ -152,6 +174,16 @@
     for (const selector of ['meta[property="og:image:secure_url" i]', 'meta[property="og:image" i]', 'meta[name="twitter:image" i]', 'meta[property="twitter:image" i]']) {
       const url = mediaUrl(document.querySelector(selector)?.content);
       if (url) return url.href;
+    }
+    if (taiav) for (const script of document.querySelectorAll('script:not([src])')) {
+      const raw = script.textContent;
+      if (!raw || raw.length > 1024 * 1024) continue;
+      const declared = /["']thumbnail(?:Url|_url)["']\s*:\s*("(?:\\.|[^"\\])*"|'[^'\\\r\n]+')/i.exec(raw)?.[1];
+      if (!declared) continue;
+      try {
+        const url = mediaUrl(declared.startsWith('"') ? JSON.parse(declared) : declared.slice(1,-1));
+        if (url?.protocol === 'https:') return url.href;
+      } catch { /* An incomplete script can arrive before its artwork. */ }
     }
   }
 
@@ -291,7 +323,7 @@
         const width = dimension(scalar(field(variant, 'width') ?? field(owner, 'width')));
         const height = dimension(scalar(field(variant, 'height') ?? field(owner, 'height')));
         for (const entry of list(field(variant, 'contentUrl'))) {
-          const src = scalar(entry) ?? entry?.['@id'];
+          const src = schemaContentUrl(scalar(entry) ?? entry?.['@id']);
           const url = mediaUrl(src);
           if (concrete && url && !mediaHint(url, mime)) add(changes, url, {...fields, mime, width, height}, 2);
           else variants.push({src, mime, width, height});
@@ -517,6 +549,15 @@
     pornhubDirty = false;
     const readVimeo = vimeoDirty;
     vimeoDirty = false;
+    const readPublisher = publisherDirty && (reportSources || Date.now() >= publisherAfter);
+    if (readPublisher) {
+      publisherDirty = false;
+      publisherAfter = Date.now() + 650;
+      clearTimeout(publisherTimer);
+      publisherTimer = undefined;
+    } else if (publisherDirty && publisherTimer === undefined) {
+      publisherTimer = setTimeout(() => { publisherTimer = undefined; void flush(); }, Math.max(1,publisherAfter - Date.now()));
+    }
     const readEporner = epornerDirty && /^\/(?:video-|embed\/|hd-porn\/)/.test(location.pathname);
     epornerDirty = false;
     try {
@@ -549,6 +590,10 @@
         await api.runtime.sendMessage(message);
       }
       if (instagramMessage) await api.runtime.sendMessage(instagramMessage);
+      if (readPublisher) {
+        const response = await api.runtime.sendMessage({type:'PUBLISHED_SITE_MEDIA'});
+        if (reportSources) for (const url of response?.data || []) changes.observed.add(url);
+      }
       if (readVimeo) {
         const response = await api.runtime.sendMessage({type:'VIMEO_MEDIA'});
         if (reportSources) for (const url of response?.data || []) changes.observed.add(url);
@@ -589,6 +634,8 @@
     seen.clear();
     instagramDirty = instagram;
     vimeoDirty = vimeo;
+    publisherDirty = sitePublisher;
+    publisherAfter = 0;
     epornerDirty = eporner;
     pornhubDirty = pornhub;
     instagramLookup = instagram;
@@ -625,6 +672,14 @@
       for (const [root, stop] of shadowRoots) if (!root.host.isConnected) { stop(); shadowRoots.delete(root); }
     }
     for (const record of records) {
+      const changedCccPlayer = ccc && (record.target.closest?.('.player video,.downloads') ||
+        Array.from(record.addedNodes || []).some(node => node.matches?.('.downloads,.player') || node.querySelector?.('.downloads,.player video[data-id]')));
+      if (sitePublisher && (changedCccPlayer || record.target.localName === 'script' || record.attributeName === 'data-options' ||
+          Array.from(record.addedNodes || []).some(node => node.matches?.('script:not([src]),video,[data-options],article,[role="article"]') ||
+            node.querySelector?.('video,script:not([src]),[data-options]')))) {
+        publisherDirty = true;
+        if (timer === undefined) timer = setTimeout(flush, 100);
+      }
       if (record.target.shadowRoot && !shadowRoots.has(record.target.shadowRoot)) enqueue(record.target);
       if (record.type === 'attributes') {
         if (record.target.matches(selector) || record.target.localName?.includes('-')) enqueue(record.target);
@@ -648,13 +703,14 @@
     observer.observe(tree, {subtree:true, childList:true, attributes:true,
       attributeFilter:['src','srcset','data','poster','type','href','content','property','name','rel','as','download','title','aria-label',
         'kind','label','size','srclang','default','itemprop','itemtype','data-src','data-lazy-src','data-original','data-poster','data-type','data-res',
-        'data-video-src','data-video-url','data-hls-src','data-dash-src','data-sources','data-setup']});
+        'data-video-src','data-video-url','data-hls-src','data-dash-src','data-sources','data-setup', ...(sitePublisher ? ['data-options'] : []), ...(ccc ? ['data-id'] : [])]});
     const events = ['loadstart','loadedmetadata','durationchange','resize','emptied','play','encrypted','playing'];
     const onMedia = ({target, type}) => {
       if (target.localName !== 'video' && target.localName !== 'audio') return;
       if (instagram) { instagramDirty = true; if (type === 'play') instagramLookup = true; }
       if (pornhub && (type === 'loadedmetadata' || type === 'play')) pornhubDirty = true;
       if (vimeo && (type === 'loadedmetadata' || type === 'play')) vimeoDirty = true;
+      if (sitePublisher && (type === 'loadedmetadata' || type === 'play')) publisherDirty = true;
       enqueue(target);
     };
     for (const type of events) tree.addEventListener(type, onMedia, true);
@@ -674,6 +730,8 @@
     sawFragments = false;
     lastFacts = null;
     vimeoDirty = vimeo;
+    publisherDirty = sitePublisher;
+    publisherAfter = 0;
     instagramDirty = instagram;
     epornerDirty = eporner;
     pornhubDirty = pornhub;
@@ -685,12 +743,12 @@
   window.addEventListener('popstate', checkPage);
   // Chromium's isolated world can lack a custom-element registry. Recheck upgrades on
   // page load and immediately when a person interacts with a newly attached shadow tree.
-  if (document.readyState !== 'complete') window.addEventListener('load', () => { pornhubDirty = pornhub; enqueue(document); }, {once:true});
+  if (document.readyState !== 'complete') window.addEventListener('load', () => { pornhubDirty = pornhub; publisherDirty = sitePublisher; enqueue(document); }, {once:true});
   for (const type of ['pointerdown','focusin']) document.addEventListener(type, event => {
     for (const node of event.composedPath()) if (node.shadowRoot && !shadowRoots.has(node.shadowRoot)) enqueue(node);
   }, true);
   window.addEventListener('pageshow', event => {
-    if (event.persisted) { seen.clear(); pornhubDirty = pornhub; enqueue(document); }
+    if (event.persisted) { seen.clear(); pornhubDirty = pornhub; publisherDirty = sitePublisher; enqueue(document); }
   });
   api.runtime.onMessage.addListener((message, _sender, reply) => {
     if (message?.type === 'SCANNER_DOCUMENT') { reply({active:!document.prerendering}); return false; }

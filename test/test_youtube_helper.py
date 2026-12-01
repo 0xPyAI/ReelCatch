@@ -8,7 +8,7 @@ from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import MagicMock, patch
 from xml.etree import ElementTree as ET
-from native.reelcatch_youtube import FIREFOX_ID, HOST, chromium_id, install, install_downloader, sources
+from native.reelcatch_youtube import FIREFOX_ID, HOST, chromium_id, install, install_downloader, public_url, resolve, site_sources, sources
 
 
 class BundledSetup(unittest.TestCase):
@@ -81,6 +81,50 @@ class BundledSetup(unittest.TestCase):
             for vendor in [r"Google\Chrome", r"BraveSoftware\Brave-Browser", "Chromium", r"Microsoft\Edge", "Mozilla"]:
                 self.assertEqual(entries[rf"Software\{vendor}\NativeMessagingHosts\{HOST}"],
                                  str(firefox_path if vendor == "Mozilla" else manifest))
+
+
+class PublicSiteFormats(unittest.TestCase):
+    page = "https://ok.ru/video/123456"
+    hls = "https://media.okcdn.ru/film/master.m3u8"
+    video = {"format_id": "1080", "protocol": "https", "ext": "mp4", "width": 1920, "height": 1080,
+             "vcodec": "avc1", "acodec": "none", "url": "https://media.okcdn.ru/film/vid.mp4"}
+    audio = {"format_id": "de", "protocol": "https", "ext": "m4a", "vcodec": "none", "acodec": "mp4a.40.2",
+             "language": "de", "url": "https://media.okcdn.ru/film/audio.m4a"}
+
+    def test_preserves_paired_sources_other_masters_direct_files_and_captions(self):
+        formats = [self.video, self.audio,
+                   {"format_id": "hls-720", "protocol": "m3u8_native", "url": self.hls.replace("master", "720"), "manifest_url": self.hls},
+                   {"format_id": "hls-360", "protocol": "m3u8_native", "url": self.hls.replace("master", "360"), "manifest_url": self.hls},
+                   {**self.video, "format_id": "mux", "acodec": "aac", "url": self.video["url"] + "?muxed=1"},
+                   {**self.video, "has_drm": True, "url": self.video["url"] + "?protected=1"}]
+        info = {"id": "123456", "extractor_key": "Odnoklassniki", "duration": 31, "formats": formats,
+                "subtitles": {"de": [{"ext": "vtt", "url": "https://media.okcdn.ru/film/de.vtt"}]}}
+        resolved = site_sources(info, self.page)
+        self.assertEqual(resolved["pageUrl"], self.page)
+        self.assertEqual([s["url"] for s in resolved["alternatives"]], [self.hls, self.video["url"] + "?muxed=1"])
+        self.assertEqual(set(resolved["trackUrls"]), {self.video["url"], self.audio["url"]})
+        self.assertEqual(resolved["captions"][0]["language"], "de")
+        self.assertEqual(len(ET.fromstring(resolved["dash"]).findall(".//{*}Representation")), 2)
+        with self.assertRaises(ValueError):
+            site_sources({**info, "has_drm": True}, self.page)
+        with self.assertRaises(ValueError):
+            site_sources({**info, "_type": "playlist"}, self.page)
+
+    def test_site_request_uses_named_extractors_and_rejects_non_public_destinations(self):
+        for value in ["https://localhost/watch", "https://127.0.0.1/movie", "https://name:pw@ok.ru/video/1",
+                      "https://ok.ru:444/m", "https://device.internal/file", "file:///video.mp4"]:
+            self.assertFalse(public_url(value))
+            with self.assertRaises(ValueError):
+                resolve({"pageUrl": value})
+        info = {"id": "123456", "extractor_key": "OK", "formats": [{**self.video, "acodec": "aac"}]}
+        with patch("shutil.which", return_value="yt-dlp"), patch("subprocess.run") as process:
+            process.return_value.returncode = 0
+            process.return_value.stdout = json.dumps(info).encode()
+            self.assertEqual(resolve({"pageUrl": self.page})["alternatives"][0]["height"], 1080)
+            args = process.call_args.args[0]
+            self.assertEqual(args[-2:], ["--", self.page])
+            self.assertEqual(args[args.index("--use-extractors") + 1], "default,-generic")
+            self.assertIn("--flat-playlist", args)
 
 
 class YoutubeFormats(unittest.TestCase):

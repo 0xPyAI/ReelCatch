@@ -5,6 +5,7 @@ import {DOMParser} from "@xmldom/xmldom";
 import {mediaCatalog, availableQualities, downloadSource} from "../extension/catalog.js";
 import {inspectDash, inspectDashTracks} from "../extension/dash.js";
 import {itemRequest} from "../extension/media-request.js";
+import {playlistItem} from "../extension/playlist.js";
 import {publishedYoutubeDashItem, resolvedYoutubeItem, youtubeDownloadResolver} from "../extension/youtube-downloads.js";
 import {publishedYoutubeMedia} from "../extension/youtube.js";
 
@@ -28,6 +29,24 @@ function adaptiveResponse(adaptiveFormats = [large,hd,english,spanish]) {
   return {videoDetails:{videoId:id,title:"Published clip",lengthSeconds:"12",thumbnail:{thumbnails:[{url:"https://i.ytimg.com/example.jpg"}]}},
     playabilityStatus:{status:"OK"}, streamingData:{formats:[{itag:18,url:low.url,mimeType:'video/mp4; codecs="avc1.42001E, mp4a.40.2"'}],adaptiveFormats}};
 }
+
+test("a playlist entry pairs its published video and audio even when the resolver is unavailable", async t => {
+  const response = adaptiveResponse();
+  response.streamingData.formats = [];
+  const watchHtml = "var ytInitialPlayerResponse = " + JSON.stringify(response) + ";";
+  const card = await playlistItem({url}, async value => {
+    assert.equal(value, url);
+    return new Response(watchHtml);
+  }, undefined, async () => { throw new Error("Resolver unavailable"); });
+  assert.equal(card.kind, "dash");
+  assert.equal(card.youtubeId, id);
+  const old = globalThis.DOMParser;
+  globalThis.DOMParser = DOMParser;
+  t.after(() => { if (old) globalThis.DOMParser = old; else delete globalThis.DOMParser; });
+  const choices = await inspectDash(card.url, undefined, itemRequest(card));
+  assert.deepEqual(choices.filter(q => !q.audio).map(q => q.height), [2160,1080]);
+  assert.deepEqual(choices.filter(q => q.audio).map(q => q.language).sort(), ["en-US","es"]);
+});
 
 test("the current player's complete adaptive resources feed the browser quality and language selectors", async t => {
   const response = adaptiveResponse();

@@ -1,8 +1,9 @@
 ReelCatch for Chromium and Firefox
 
 Extract the whole ZIP to a folder you plan to keep. Load the extension in your
-browser to save media files and supported streams. For additional YouTube
-qualities, both browsers share the following one-time setup.
+browser to save media files and supported streams. For additional formats on
+YouTube and other supported video sites, run the shared desktop setup.
+Run setup again when upgrading from ReelCatch 2.4.6 or earlier.
 
 Windows x64: double-click Setup.cmd. macOS or Linux: open a terminal in the
 extracted folder and run "sh Setup.sh" with Python 3.11 or newer installed.
@@ -14,7 +15,7 @@ choose Load unpacked, and select the chromium folder inside this package.
 Firefox: open about:debugging#/runtime/this-firefox, click Load Temporary
 Add-on, and choose ReelCatch-Firefox.xpi. Load it again after Firefox restarts.
 
-Open the YouTube video and click Scan again in ReelCatch. Choose a resolution
+Open the video page and click Scan again in ReelCatch. Choose a resolution
 beside Download. The available qualities depend on the video.
 
 Updating an earlier unpacked Chromium installation? Finish any active downloads,

@@ -10,6 +10,8 @@ ReelCatch 2.4.6 combines response headers, player-declared sources and manifest 
 
 Other players can supply the same information through declarative JSON or Schema.org metadata. Individual pages can offer different files, codecs or protection, so coverage is verified per stream. [https://schema.org/encoding](https://schema.org/encoding) · [https://cdn.bitmovin.com/player/web/8/docs/interfaces/Core.SourceConfig.html](https://cdn.bitmovin.com/player/web/8/docs/interfaces/Core.SourceConfig.html)
 
+ReelCatch 2.4.7 also reads site-specific player data, including separate Bilibili tracks and individual videos in Facebook and Threads feeds. **Scan again** can use a named yt-dlp extractor on public video pages. An OK.ru “Big Buck Bunny” post supplied an HLS playlist and eight file resolutions from 144p to 2160p. A grouped HLS and DASH test in Chromium and Firefox confirmed that choosing 2160p from the second manifest saved 3840 × 2160 video with the selected Spanish soundtrack. [https://ok.ru/video/8540390816](https://ok.ru/video/8540390816)
+
 ## What the paid plan adds
 
 | Video DownloadHelper | ReelCatch 2.2 |
