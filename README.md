@@ -24,7 +24,7 @@ The film frames in these screenshots are licensed under Creative Commons Attribu
 
 ## Install or update
 
-**Download ReelCatch 2.4.7** and extract the whole ZIP into a folder you plan to keep. It contains the Chromium extension, Firefox add-on and media resolver. [https://github.com/0xPyAI/ReelCatch/releases/download/v2.4.7/reelcatch-2.4.7.zip](https://github.com/0xPyAI/ReelCatch/releases/download/v2.4.7/reelcatch-2.4.7.zip)
+**Download ReelCatch 2.4.8** and extract the whole ZIP into a folder you plan to keep. It contains the Chromium extension, Firefox add-on and media resolver. [https://github.com/0xPyAI/ReelCatch/releases/download/v2.4.8/reelcatch-2.4.8.zip](https://github.com/0xPyAI/ReelCatch/releases/download/v2.4.8/reelcatch-2.4.8.zip)
 
 Load ReelCatch in your browser to save media files and supported HLS and DASH streams. Run the included setup for additional qualities on YouTube and other supported public video pages. If you used the YouTube-only helper from 2.4.6 or earlier, run setup again to update it. Both browsers share the resolver. Setup downloads yt-dlp from its official release and verifies its SHA-256 checksum.
 
@@ -87,7 +87,7 @@ Subfolders are relative to the browser’s Downloads directory. A filename templ
 
 ## Compatibility and local data
 
-The changes on `main` after 2.4.7 were checked on Windows in a separate Brave profile against 41 public pages, listed in `live-tests/sites.json`. 38 pages showed a card when ReelCatch opened, and 37 passed **Check link**. The other pages showed a human check or an error page to the test browser, and one Vimeo demo declares DRM. A TikTok download through the page tab saved the 720 × 1280 HEVC encoding with AAC audio at the exact size the page publishes. A Loom HLS download saved 1280 × 720 video with its full 27 seconds. OK.ru showed one card with every quality from 144p to 2160p.
+ReelCatch 2.4.8 was checked on Windows in a separate Brave profile against 41 public pages, listed in `live-tests/sites.json`. 38 pages showed a card when ReelCatch opened, and 37 passed **Check link**. The other pages showed a human check or an error page to the test browser, and one Vimeo demo declares DRM. A TikTok download through the page tab saved the 720 × 1280 HEVC encoding with AAC audio at the exact size the page publishes. A Loom HLS download saved 1280 × 720 video with its full 27 seconds. OK.ru showed one card with every quality from 144p to 2160p.
 
 On Windows, ReelCatch 2.4.7 found 74 entries in the linked YouTube playlist. Chromium and Firefox both downloaded the selected “ORDER FLOW: Trading Setups Book (FREE DOWNLOAD)” entry as a 640 × 360 H.264 file with stereo English AAC. The entire three-minute file decoded in both tests. Firefox also saved the full 71-minute watch video at 3840 × 2160 with AV1 video and stereo AAC. [https://www.youtube.com/playlist?list=PLeqqhqnIoka_-HXyzUYJHToxVzqZWoM-l](https://www.youtube.com/playlist?list=PLeqqhqnIoka_-HXyzUYJHToxVzqZWoM-l) · [https://www.youtube.com/watch?v=8peJK-8BSQA](https://www.youtube.com/watch?v=8peJK-8BSQA)
 
