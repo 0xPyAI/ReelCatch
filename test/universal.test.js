@@ -14,15 +14,17 @@ function area() {
   };
 }
 const root = "chrome-extension://reelcatch-test/";
-const session = area(), pages = new Map(), frames = new Map(), lookups = [];
+const session = area(), local = area(), pages = new Map(), frames = new Map(), lookups = [];
 let resolver = async () => ({error:"No source."});
+let scan = async () => ({ok:true});
 globalThis.chrome = {
   runtime: {id:"reelcatch-test", getURL:path => root + path, getContexts:async () => [],
     onInstalled:event("install"), onMessage:event("message"),
     sendNativeMessage:async (host, request) => { lookups.push(request); return resolver(request); }},
-  storage: {local:area(), session, onChanged:event("storage")}, action:{setBadgeText:async () => {}},
+  storage: {local, session, onChanged:event("storage")}, action:{setBadgeText:async () => {}},
+  scripting: {executeScript:async () => [{result:{items:[], adaptive:null}}]},
   commands: {onCommand:event("command")},
-  tabs: {onRemoved:event("remove"), get:async id => ({id, url:pages.get(id)}), sendMessage:async () => ({ok:true})},
+  tabs: {onRemoved:event("remove"), get:async id => ({id, url:pages.get(id)}), sendMessage:(...args) => scan(...args)},
   webRequest: {onHeadersReceived:event("headers")},
   webNavigation: {onCommitted:event("navigate"), onHistoryStateUpdated:event("history"),
     getAllFrames:async ({tabId}) => frames.get(tabId) || [],
@@ -183,4 +185,100 @@ test("a YouTube player embedded in another site resolves through its own video I
   assert.equal(lookups.filter(request => request.videoId).length, 1);
   await panel({type:"RESCAN_TAB", tabId:tab, fresh:true});
   assert.equal(lookups.filter(request => request.videoId).length, 2);
+});
+
+
+test("the quality menu holds one line until its list is complete", async t => {
+  const {createQualityPicker} = await import("../extension/quality.js");
+  const {normalizeSettings} = await import("../extension/preferences.js");
+  const id = "ox9A-v_QAbA", page = "https://www.youtube.com/watch?v=" + id, prefs = normalizeSettings({});
+  const file = {id:"youtube/" + id, kind:"file", ext:"mp4", mediaType:"video", height:360, youtubeId:id,
+    url:"https://r1.googlevideo.com/videoplayback?id=o-abc&itag=18&mime=video%2Fmp4"};
+  let state;
+  const waiting = createQualityPicker(next => { state = next; });
+  // The desktop resolver is still reading the list. The page's single 360p file is not offered as the list.
+  waiting.update({...file, resolving:true}, prefs, page);
+  assert.deepEqual(state.entries.map(entry => [entry.label, entry.disabled]), [["Finding qualities…", true]]);
+  assert.deepEqual([state.value, state.loading, state.resolving], ["loading", true, true]);
+  assert.deepEqual(waiting.downloadOptions(), {});
+  waiting.update(file, prefs, page);
+  assert.equal(state.loading, false);
+  assert.equal(state.entries[0].id, "auto");
+  assert.equal(state.label, "360p");
+
+  // A playlist that is still being read shows the same single line, then its complete list.
+  const original = globalThis.fetch;
+  t.after(() => { globalThis.fetch = original; });
+  let release;
+  const master = "#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=800000,RESOLUTION=640x360\nlow.m3u8\n#EXT-X-STREAM-INF:BANDWIDTH=2800000,RESOLUTION=1280x720\nhigh.m3u8\n";
+  const media = "#EXTM3U\n#EXT-X-TARGETDURATION:4\n#EXT-X-PLAYLIST-TYPE:VOD\n#EXTINF:4,\npart0.ts\n#EXT-X-ENDLIST\n";
+  globalThis.fetch = url => String(url).endsWith("master.m3u8")
+    ? new Promise(resolve => { release = () => resolve(new Response(master, {headers:{"Content-Type":"application/vnd.apple.mpegurl"}})); })
+    : Promise.resolve(String(url).endsWith(".m3u8") ? new Response(media, {headers:{"Content-Type":"application/vnd.apple.mpegurl"}})
+      : new Response("x", {status:206, headers:{"Content-Range":"bytes 0-0/400000"}}));
+  const stream = {id:"stream", kind:"hls", ext:"m3u8", mediaType:"stream", url:"https://cdn.example/v/master.m3u8"};
+  const reading = createQualityPicker(next => { state = next; });
+  reading.update(stream, prefs, "https://site.example/watch");
+  reading.setVisible(true);
+  assert.deepEqual(state.entries.map(entry => entry.label), ["Loading qualities…"]);
+  assert.deepEqual([state.loading, state.resolving], [true, false]);
+  for (let i = 0; i < 400 && !release; i++) await new Promise(resolve => setTimeout(resolve, 5));
+  assert.deepEqual(state.entries.map(entry => entry.label), ["Loading qualities…"]);
+  release();
+  for (let i = 0; i < 400 && state.loading; i++) await new Promise(resolve => setTimeout(resolve, 5));
+  assert.equal(state.loading, false);
+  assert.equal(state.entries[0].id, "auto");
+  assert.deepEqual(state.entries.filter(entry => entry.height).map(entry => entry.height), [720, 360]);
+  assert.equal(state.entries.some(entry => entry.id === "loading"), false);
+});
+
+test("a YouTube lookup starts with the page scan, and early on a watch page unless the setting is off", async t => {
+  const id = "dQw4w9WgXcQ", tab = 41, page = "https://www.youtube.com/watch?v=" + id;
+  const dash = '<MPD xmlns="urn:mpeg:dash:schema:mpd:2011"></MPD>';
+  resolver = async request => ({id:request.videoId, title:"Watch", duration:60, language:"en", dash});
+  await open(tab, page);
+  // The page scan is still running when the resolver is asked.
+  const scans = [];
+  scan = () => new Promise(resolve => scans.push(() => resolve({ok:true})));
+  lookups.length = 0;
+  const opened = panel({type:"RESCAN_TAB", tabId:tab});
+  for (let i = 0; i < 200 && !lookups.length; i++) await new Promise(resolve => setTimeout(resolve, 5));
+  assert.deepEqual(lookups, [{videoId:id}]);
+  assert.equal(scans.length > 0, true);
+  scan = async () => ({ok:true});
+  for (const finish of scans) finish();
+  assert.equal((await opened).ok, true);
+  assert.equal((await catalog(tab)).youtubeResolution.phase, "ready");
+
+  // The page reports its player. A few seconds later the lookup runs without the panel.
+  const early = 42, other = "aqz-KE-bpKQ", watch = "https://www.youtube.com/watch?v=" + other;
+  const sender = {id:chrome.runtime.id, tab:{id:early, url:watch}, frameId:0, documentId:"doc-" + early, url:watch};
+  const report = () => new Promise(done => events.message({type:"YOUTUBE_MEDIA"}, sender, done));
+  await open(early, watch);
+  t.mock.timers.enable({apis:["setTimeout"]});
+  const settle = async () => { for (let i = 0; i < 20; i++) await new Promise(resolve => setImmediate(resolve)); };
+  try {
+    await local.set({preferences:{prepareQualities:false}});
+    lookups.length = 0;
+    await report();
+    t.mock.timers.tick(2500);
+    await settle();
+    assert.deepEqual(lookups, []);
+    await local.set({preferences:{}});
+    await report();
+    t.mock.timers.tick(2400);
+    await settle();
+    assert.deepEqual(lookups, []);
+    t.mock.timers.tick(100);
+    await settle();
+    assert.deepEqual(lookups, [{videoId:other}]);
+    // A Shorts page or an embedded player does not start one.
+    lookups.length = 0;
+    pages.set(early, "https://www.youtube.com/shorts/" + other);
+    await new Promise(done => events.message({type:"YOUTUBE_MEDIA"}, {...sender, tab:{id:early, url:"https://www.youtube.com/shorts/" + other}}, done));
+    await new Promise(done => events.message({type:"YOUTUBE_MEDIA"}, {...sender, frameId:3}, done));
+    t.mock.timers.tick(2500);
+    await settle();
+    assert.deepEqual(lookups, []);
+  } finally { t.mock.timers.reset(); }
 });

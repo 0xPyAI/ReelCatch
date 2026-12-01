@@ -153,15 +153,20 @@ export function createQualityPicker(onChange, onMembers) {
     if (selected && !current) {
       entries.push({...selected, label:selected.label + (pending ? " · checking availability" : " · unavailable"), disabled:true});
     }
-    if (pending && item.kind !== "file") entries.push({id:"loading",label:"Loading qualities…",disabled:true});
     if (error && item.kind !== "file") entries.push({id:"error",label:"Could not read the playlist qualities",disabled:true});
     let format = preference.format;
     if (selected?.format) format = selected.format;
     else if (selected?.audio) format = isAudioFormat(format) ? format : "m4a";
     else if (selected && isAudioFormat(format)) format = "source";
-    state = {entries, format, defaultChoice, silent, audioSelected:!!(selected?.audio || selected?.format), value:selected?.id || "auto", label:selected ? shortLabel(selected) : automatic,
+    // A list that is still being read is not shown in part. The menu holds one line until every quality is known.
+    // "resolving" marks a card whose full list is still coming from the desktop resolver.
+    const reading = !!pending && !inspected && (item.kind !== "file" || alternateManifests(item).length > 0);
+    const loading = reading || !!item.resolving;
+    state = {entries:loading ? [{id:"loading", label:item.resolving ? "Finding qualities…" : "Loading qualities…", disabled:true}] : entries,
+      format, defaultChoice, silent, audioSelected:!!(selected?.audio || selected?.format),
+      value:loading ? "loading" : selected?.id || "auto", label:loading ? "…" : selected ? shortLabel(selected) : automatic,
       live:selected && !selected.format ? !!current?.live : best ? !!best.live : !!inspected?.length && inspected.every(q => q.live),
-      error, unavailable:!!selected && !current};
+      error, unavailable:!!selected && !current, loading, resolving:!!item.resolving};
     for (const listener of listeners) listener(state);
   }
   return {

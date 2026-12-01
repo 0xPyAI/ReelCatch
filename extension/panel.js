@@ -100,6 +100,23 @@ function basename(url) {
   catch { return ""; }
 }
 
+// A lookup that has not reported back for this long has failed without a message.
+const lookupLimit = 75000;
+let lookupTimer;
+function lookupRunning(entry) {
+  return entry?.phase === "loading" && Date.now() - entry.at < lookupLimit;
+}
+
+// The desktop resolver is still reading this card's complete quality list.
+function resolverPending(item) {
+  if (item.youtubeId && !item.youtubeResolved) {
+    const watch = pageState.youtubeResolution;
+    return (watch?.videoId === item.youtubeId && lookupRunning(watch)) || lookupRunning(pageState.youtubeEmbeds?.[item.youtubeId]);
+  }
+  const site = pageState.siteResolution;
+  return !!(item.siteMediaId && !item.siteDesktop && site && !site.quiet && site.page === tab?.url?.split("#")[0] && lookupRunning(site));
+}
+
 function mediaCard(item) {
   const url = new URL(item.url);
   const title = item.title || (item.pagePreviewId && tab?.title?.replace(/ - YouTube$/, "")) || item.filename || basename(url) || tab?.title || "Media";
@@ -158,7 +175,7 @@ function mediaCard(item) {
   if (item.bytes) facts.push(readableBytes(item.bytes));
   if (!facts.length || url.hostname !== hostOf(tab?.url)) facts.push(url.hostname);
   row.facts.textContent = facts.join(" · "); row.facts.title = row.facts.textContent;
-  row.quality.update(item, row.prefs, tab?.url);
+  row.quality.update(resolverPending(item) ? {...item, resolving:true} : item, row.prefs, tab?.url);
   row.preview.update(item, title, item.duration ? duration(item.duration) : "");
   row.checkbox.hidden = !selecting; row.checkbox.checked = selected.has(item.id);
   row.checkbox.setAttribute("aria-label", "Select " + title);
@@ -189,6 +206,9 @@ function renderMedia() {
       resolver.phase === "missing" ? "Run the setup included in your ReelCatch download to find more media sources." : resolver.message;
     $("youtube-setup").hidden = resolver.phase !== "missing";
   }
+  clearTimeout(lookupTimer);
+  const lookups = [pageState.youtubeResolution, pageState.siteResolution, ...Object.values(pageState.youtubeEmbeds || {})].filter(lookupRunning);
+  if (lookups.length) lookupTimer = setTimeout(renderMedia, Math.min(...lookups.map(entry => entry.at + lookupLimit - Date.now())) + 50);
   const ids = new Set(list.map(i => i.id));
   for (const id of selected) if (!ids.has(id)) selected.delete(id);
   for (const [id, row] of mediaRows) {
@@ -205,13 +225,17 @@ function renderMedia() {
       $("media-list").replaceChildren(info);
       return;
     }
-    $("media-list").replaceChildren(supported
-      ? empty(...explainEmpty(pageState))
-      : empty("Open a page with a video", "ReelCatch finds media on HTTP and HTTPS pages."));
+    // While a lookup runs, the page's changing player state is not reported as the reason for an empty list.
+    $("media-list").replaceChildren(!supported ? empty("Open a page with a video", "ReelCatch finds media on HTTP and HTTPS pages.")
+      : (showResolver && resolver.phase === "loading") || lookups.length ? empty("Reading this page’s media", "The list appears in a few seconds.")
+      : empty(...explainEmpty(pageState)));
     return;
   }
   const sorted = [...list];
-  if (settings.sort === "streams") sorted.sort((a,b) => Number(a.kind === "file") - Number(b.kind === "file"));
+  // A card that lists other sources comes first. Only a card on screen is read, and reading this one
+  // gathers its playlists under it. A lone playlist comes next, a plain file last.
+  const rank = card => card.kind === "file" ? 2 : card.declaredSources?.length || card.siteMediaId || card.youtubeResolved ? 0 : 1;
+  if (settings.sort === "streams") sorted.sort((a,b) => rank(a) - rank(b));
   if (settings.sort === "size") sorted.sort((a,b) => (b.bytes || 0) - (a.bytes || 0));
   if (settings.sort === "name") sorted.sort((a,b) => String(a.title || a.filename || a.url).localeCompare(String(b.title || b.filename || b.url)));
   if (settings.sort === "oldest") sorted.reverse();

@@ -154,7 +154,7 @@ try {
     let last = "", same = 0, view;
     for (const end = Date.now() + limit; Date.now() < end;) {
       view = await evalIn(p, PANEL);
-      const busy = /Finding|Checking|Looking/.test(view.resolver || "") || view.cards.some(c => !c.options);
+      const busy = /Finding|Checking|Looking/.test(view.resolver || "") || view.cards.some(c => !c.options || c.label === "…");
       const sign = JSON.stringify(view.cards.map(c => [c.id, c.options, c.label])) + view.empty;
       same = sign === last && !busy ? same + 1 : 0;
       last = sign;

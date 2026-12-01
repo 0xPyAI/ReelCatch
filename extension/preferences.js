@@ -48,6 +48,7 @@ export function normalizeSettings(input = {}) {
     maxConcurrent: Number.isSafeInteger(concurrency) && concurrency > 0 ? concurrency : defaults.maxConcurrent,
     restartStreams: bool(input.restartStreams, false), history: bool(input.history, true), historyLimit: enumValue(Number(input.historyLimit), [0,10,40,80,200], 0),
     notifications: bool(input.notifications, false), contextMenu: bool(input.contextMenu, true),
+    prepareQualities: bool(input.prepareQualities, true),
     sort: enumValue(input.sort, ["streams", "size", "name", "newest", "oldest"], "streams"),
     theme: enumValue(input.theme, ["system", "light", "dark"], "system"),
     textSize: enumValue(input.textSize, ["normal","large","larger"],"normal"), width: enumValue(input.width, ["compact","standard","wide"],"standard"), rules

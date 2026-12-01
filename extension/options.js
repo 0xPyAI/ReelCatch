@@ -39,6 +39,7 @@ function fill(settings) {
   $("embed").checked = settings.includeSubtitles; $("history").checked = settings.history; $("save-as").checked = settings.saveAs;
   $("restart-streams").disabled = !settings.history;
   $("notifications").checked = settings.notifications; $("context-menu").checked = settings.contextMenu;
+  $("prepare-qualities").checked = settings.prepareQualities;
   document.documentElement.dataset.theme = settings.theme;
   $("rules").replaceChildren(); settings.rules.forEach(ruleRow);
 }
@@ -72,6 +73,7 @@ $("preferences").onsubmit = async event => {
       folder:$("folder").value, template:$("template").value, audioLanguage:$("audio").value, subtitleLanguage:$("subtitles").value,
       includeSubtitles:$("embed").checked, restartStreams:$("restart-streams").checked, history:$("history").checked, historyLimit:$("history-limit").value,
       notifications:$("notifications").checked, contextMenu:$("context-menu").checked, width:$("popup-width").value, textSize:$("text-size").value,
+      prepareQualities:$("prepare-qualities").checked,
       saveAs:$("save-as").checked, theme:$("theme").value, sort:$("sort").value, rules});
     if (preferences.notifications && !await api.permissions.request({permissions:["notifications"]})) {
       $("notifications").checked = false; preferences.notifications = false;

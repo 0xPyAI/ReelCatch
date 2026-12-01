@@ -354,6 +354,11 @@ function navigate(details, sameDocument) {
     networkManifests.clear(details.tabId);
     fragmentTabs.delete(details.tabId);
     const state = {pageUrl: url, documentId: details.documentId, since: details.timeStamp, items: []};
+    // A page can rewrite its address while it stays on one video. A lookup that still runs for that video stays visible.
+    const lookup = previous.youtubeResolution;
+    if (lookup?.phase === "loading" && lookup.videoId === youtubeVideoId(url) && youtubeTabs.has(details.tabId + "/" + lookup.videoId)) {
+      state.youtubeResolution = lookup;
+    }
     // Main-frame headers arrive before commit, including on extensionless media URLs.
     const upcoming = upcomingMedia.get(details.tabId);
     upcomingMedia.delete(details.tabId);
@@ -504,6 +509,34 @@ async function readYoutubeEmbeds(tab, fresh = false) {
     youtubeTabs.set(key, pending);
     return pending;
   }));
+}
+
+// A download that starts while a lookup is running waits for it, so it uses the complete quality list.
+async function settleLookups(tabId, items) {
+  const running = items.filter(item => item?.youtubeId && !item.youtubeResolved).map(item => youtubeTabs.get(tabId + "/" + item.youtubeId)).filter(Boolean);
+  if (items.some(item => item?.siteMediaId && !item.siteDesktop)) {
+    for (const [key, lookup] of siteLookups) if (JSON.parse(key)[0] === tabId) running.push(lookup);
+  }
+  if (!running.length) return false;
+  await Promise.race([Promise.allSettled(running), new Promise(resolve => setTimeout(resolve, 70000))]);
+  return true;
+}
+
+// The lookup takes several seconds. On a watch page it starts soon after the video loads,
+// so the quality list is ready when the panel opens. A person can turn this off in Settings.
+let resolverAbsent = false;
+function prepareYoutube(tab) {
+  const videoId = youtubeVideoId(tab?.url);
+  if (!videoId || privateContext || resolverAbsent || new URL(tab.url).pathname !== "/watch") return;
+  setTimeout(async () => {
+    try {
+      if (!(await readSettings()).prepareQualities) return;
+      const current = await pageContext(tab.id);
+      if (youtubeVideoId(current.url) !== videoId) return;
+      await readYoutubeDownloads(current);
+      if ((await readCatalog(tab.id)).youtubeResolution?.phase === "missing") resolverAbsent = true;
+    } catch { /* The tab can close while the timer runs. */ }
+  }, 2500);
 }
 
 async function readSiteDownloads(tab, fresh = false, whenEmpty = false) {
@@ -967,14 +1000,16 @@ async function fromPanel(message) {
   const {type, tabId, itemId} = message;
   if (type === "LIST") return catalogFor(await readCatalog(tabId)).items;
   if (type === "RESCAN_TAB") {
-    await rescan(tabId);
     const tab = await pageContext(tabId);
+    // The lookup does not depend on the page scan. Both run together.
+    const watch = youtubeVideoId(tab.url) ? Promise.resolve(readYoutubeDownloads(tab, !!message.fresh)).catch(() => {}) : null;
+    await rescan(tabId);
     if (message.fresh) {
       const state = await readCatalog(tabId);
       if (youtubeVideoId(tab.url)) await readYoutube({tab, frameId:0, documentId:state.documentId});
     }
     await Promise.all([
-      youtubeVideoId(tab.url) ? readYoutubeDownloads(tab, !!message.fresh) : readSiteDownloads(tab, !!message.fresh, true),
+      watch || readSiteDownloads(tab, !!message.fresh, true),
       readYoutubeEmbeds(tab, !!message.fresh)]);
     await inOrder(catalogKey(tabId), async () => updateBadge(tabId, await readCatalog(tabId)));
     return true;
@@ -1073,7 +1108,9 @@ async function fromPanel(message) {
   }
   if (type === "SAVE_CLIPS") {
     if (!Array.isArray(message.clips) || !message.clips.length) throw new Error("Mark at least one highlight.");
-    const item = await getItem(tabId, itemId), tab = await pageContext(tabId);
+    let item = await getItem(tabId, itemId);
+    if (await settleLookups(tabId, [item])) item = await getItem(tabId, itemId);
+    const tab = await pageContext(tabId);
     const prefix = defaultTitle(item, tab.title).slice(0,90);
     const options = message.clips.map(clip => {
       if (!(Number.isFinite(clip.start) && clip.start >= 0 && Number.isFinite(clip.end) && clip.end > clip.start)) throw new Error("A highlight has an invalid time range.");
@@ -1085,7 +1122,8 @@ async function fromPanel(message) {
     const ids = Array.isArray(message.ids) ? [...new Set(message.ids)] : [];
     if (!ids.length) throw new Error("Select at least one source to download.");
     const tab = await pageContext(tabId);
-    const state = await readCatalog(tabId);
+    let state = await readCatalog(tabId);
+    if (await settleLookups(tabId, ids.map(id => catalogFor(state).byId.get(id)))) state = await readCatalog(tabId);
     const {byId} = catalogFor(state);
     const items = [...new Set(ids.map(id => byId.get(id)))].map(item => withCaptions(item, state));
     const perItem = new Map();
@@ -1095,8 +1133,9 @@ async function fromPanel(message) {
     return addItems(items, {}, tab, perItem);
   }
   if (["INSPECT","DETAILS","SAVE"].includes(type)) {
-    const item = await getItem(tabId, itemId);
+    let item = await getItem(tabId, itemId);
     if (type === "SAVE") {
+      if (await settleLookups(tabId, [item])) item = await getItem(tabId, itemId);
       const ids = await addItems([item], message.options || {choice: message.choice}, await pageContext(tabId));
       return ids[0];
     }
@@ -1148,6 +1187,7 @@ api.runtime.onMessage.addListener((message, sender, respond) => {
     work = readPornhub(sender);
   } else if (message.type === "YOUTUBE_MEDIA" && sender.tab) {
     work = readYoutube(sender);
+    if (sender.frameId === 0) prepareYoutube(sender.tab);
   } else if (message.type === "DISCOVER" && sender.tab && Array.isArray(message.items) && (mediaUrl(sender.url) ||
       (sender.frameId > 0 && embeddedDocument.test(sender.url) && mediaUrl(sender.tab.url)))) {
     const items = message.items.filter(item => item && typeof item === "object").map(({url, mime, title, width, height, duration, hasAudio, captions, poster, alternatives, playingType, fetched}) =>
@@ -1206,7 +1246,11 @@ api.commands.onCommand.addListener(async (command, tab) => {
   if (command !== "save-first" || tab?.id == null) return;
   try {
     const {items} = catalogFor(await readCatalog(tab.id));
-    const first = items.find(i => i.kind === "hls" || i.kind === "dash") || items[0];
+    let first = items.find(i => i.kind === "hls" || i.kind === "dash") || items[0];
+    if (first && await settleLookups(tab.id, [first])) {
+      const settled = catalogFor(await readCatalog(tab.id)).items;
+      first = settled.find(i => i.kind === "hls" || i.kind === "dash") || settled[0];
+    }
     if (first) await addItems([await getItem(tab.id, first.id)], {}, tab);
     else await action.openPopup();
   } catch (error) { console.error(error); }
