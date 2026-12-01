@@ -158,7 +158,8 @@ export function mediaCatalog(rawItems, pageUrl, documentId) {
   const watchId = youtubeVideoId(pageUrl), assets = new Map(), watchManifests = new Set();
   // A confirmed player in a single-video watch document owns the page's download list.
   // Ad frames and the Open Graph embed URL otherwise appear as additional videos.
-  const watchPlayer = rawItems.find(i => (i.pornhubId || i.epornerId) && (i.frame === "frame-0" || (documentId && i.frame === documentId)));
+  // A TikTok video page also preloads other videos. Its own video's card owns the list.
+  const watchPlayer = rawItems.find(i => (i.pornhubId || i.epornerId || i.siteMediaId?.startsWith("tiktok/")) && (i.frame === "frame-0" || (documentId && i.frame === documentId)));
   const ep = epornerWatchId(pageUrl);
   if (ep && !watchPlayer && rawItems.some(i => epornerPlaceholderId(i.url) === ep || epornerRoute(i.url,ep))) return {items:[],byId:new Map()};
   const owners = declaredOwners(rawItems, documentId);

@@ -59,7 +59,8 @@ function byteRangeUrl(url) {
   let start, end;
   for (const [key, value] of url.searchParams) {
     const field = key.toLowerCase().replace(/[-_]/g, '');
-    if (field === 'range' || field === 'byterange') {
+    // OK.ru and VK players ask for a part of a file with bytes=START-END in the address.
+    if (field === 'range' || field === 'byterange' || field === 'bytes') {
       const m = /^(?:bytes=)?(\d{1,16})-(\d{0,16})$/i.exec(value);
       if (m && byteOffset(m[1]) && (!m[2] || (byteOffset(m[2]) && Number(m[2]) >= Number(m[1])))) return true;
     } else if (field === 'bytestart' || field === 'startbyte') start = value;
@@ -114,6 +115,8 @@ function queryHints(url, basename, allowOpaque) {
 
 function identify(url, type, filename, basename, hints) {
   if (xMediaSource(url)?.fragment || youtubeMediaSource(url)?.fragment || youtubeInterfaceSound(url)) return null;
+  // TikTok's web app plays short interface clips from its static folder. They are not posted videos.
+  if (/(?:^|\.)tiktokcdn(?:-us)?\.com$/i.test(url.hostname) && /^\/obj\/tiktok-web/i.test(url.pathname)) return null;
   if (byteRangeUrl(url) || [basename, filename, hints.name].some(name => isFragmentName(url, name))) return null;
   const suppliedExt = extensionOf(filename), pathExt = extensionOf(basename), queryExt = extensionOf(hints.name);
   const named = format(suppliedExt) || format(pathExt);

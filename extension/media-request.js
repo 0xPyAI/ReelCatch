@@ -22,7 +22,7 @@ export function mediaRequest(sessionOrigin = "", send = fetch) {
 // An inline playlist belongs to its post URL. Track requests retain the ordinary fetch policy.
 export function itemRequest(item, sessionOrigin = "", send = fetch) {
   let request = mediaRequest(item?.epornerId ? "" : sessionOrigin, send);
-  if (item?.pornhubPage) request = playerMediaRequest(item, request);
+  if (item?.pornhubPage || item?.siteTransfer) request = playerMediaRequest(item, request);
   const playlist = item?.kind === "dash" ? item.inlineDash : item?.kind === "hls" && item.inlineHls;
   if (!playlist) return request;
   return (input, init = {}) => {

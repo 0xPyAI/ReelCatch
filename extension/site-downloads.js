@@ -184,5 +184,8 @@ export function reconcileSiteItem(items, incoming, frame, documentId) {
     title:primary.title || peer?.title, poster:primary.poster || peer?.poster, duration:primary.duration || peer?.duration,
     originalLanguage:primary.originalLanguage || peer?.originalLanguage, alternatives:[...rows.values()],
     sourceAliases:[...aliases], captions:[...captions.values()]};
+  // A site whose files only its own page can read keeps the page that published them most recently.
+  const transfer = incoming.siteTransfer || current?.siteTransfer;
+  if (transfer) data.siteTransfer = transfer;
   return {current, data};
 }

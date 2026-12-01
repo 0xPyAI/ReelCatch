@@ -85,7 +85,10 @@ export async function probeMediaSample(sample, signal, request) {
 }
 
 export async function checkLink(item, options, signal, fetchMedia) {
+  // A signed playlist can lend its query to the segments it lists. The sample requests use that same reader.
+  if (item.kind === "hls") fetchMedia = (await import("./hls.js")).signedPlaylistFetch(fetchMedia);
   const request = (url, init) => fetchMedia(url, {...init, cache:"no-store"});
+  if (fetchMedia.learn) request.learn = fetchMedia.learn;
   try {
     let samples = [{url:item.url, offset:0}];
     if (item.kind === "hls") samples = await (await import("./hls.js")).hlsSamples(item.url, options, signal, request);

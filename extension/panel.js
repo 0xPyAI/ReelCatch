@@ -167,7 +167,7 @@ function mediaCard(item) {
   row.prefs = siteSettings(settings, hostOf(tab?.url) || url.hostname);
   const format = item.kind === "file" ? item.ext : item.kind;
   row.name.textContent = title; row.name.title = title;
-  row.download.title = item.pornhubPage ? "Keep the video tab open until the download finishes." : "";
+  row.download.title = item.pornhubPage || item.siteTransfer ? "Keep the video tab open until the download finishes." : "";
   row.select.setAttribute("aria-label", "Video quality and audio for " + title);
   row.more.setAttribute("aria-label", "More download options for " + title);
   row.format.textContent = format.toUpperCase();

@@ -21,16 +21,27 @@ export async function inPlayerDocument(key, id, operation, request) {
   }
   try {
     if (operation === "open") {
-      const here = new URL(location.href);
-      const current = /^\/(?:view_video\.php|video\/show)$/.test(here.pathname) ? here.searchParams.get("viewkey") : /^\/embed\/([a-z0-9]+)\/?$/i.exec(here.pathname)?.[1];
-      if (here.protocol !== "https:" || !/(^|\.)pornhub\.(com|org|net)$/i.test(here.hostname) || current !== key ||
-          document.querySelector("#lockedPlayer") || [...document.querySelectorAll("video")].some(v => v.mediaKeys)) {
-        throw Error("Reopen the original video page to download this source.");
+      const here = new URL(location.href), protectedPlayer = [...document.querySelectorAll("video")].some(v => v.mediaKeys);
+      let credentials = "omit";
+      if (key === "tiktok") {
+        // TikTok's video servers answer only its own pages, with the page's cookies. Only TikTok media hosts are read here.
+        const target = new URL(request.url);
+        if (here.protocol !== "https:" || !/(^|\.)tiktok\.com$/i.test(here.hostname) || protectedPlayer || target.protocol !== "https:" ||
+            target.username || target.password || !/(^|\.)(?:tiktok\.com|tiktokcdn\.com|tiktokcdn-us\.com|tiktokv\.com|tiktokv\.us)$/i.test(target.hostname)) {
+          throw Error("Reopen the TikTok page to download this video.");
+        }
+        credentials = "include";
+      } else {
+        const current = /^\/(?:view_video\.php|video\/show)$/.test(here.pathname) ? here.searchParams.get("viewkey") : /^\/embed\/([a-z0-9]+)\/?$/i.exec(here.pathname)?.[1];
+        if (here.protocol !== "https:" || !/(^|\.)pornhub\.(com|org|net)$/i.test(here.hostname) || current !== key ||
+            document.querySelector("#lockedPlayer") || protectedPlayer) {
+          throw Error("Reopen the original video page to download this source.");
+        }
       }
       const entry = {controller:new AbortController()};
       active.set(id,entry);
       const response = await fetch(request.url, {method:request.method, headers:request.headers,
-        credentials:"omit", cache:request.cache, signal:entry.controller.signal});
+        credentials, cache:request.cache, signal:entry.controller.signal});
       entry.reader = response.body?.getReader();
       const hasBody = !!entry.reader;
       if (!hasBody) active.delete(id);
@@ -77,8 +88,8 @@ export async function runPlayerCommand({page, id, operation, request}) {
 }
 
 export function playerMediaRequest(item, fallback) {
-  const page = item.pornhubPage, source = new URL(item.url);
-  const cdn = host => /(^|\.)phncdn\.com$/i.test(host);
+  const page = item.pornhubPage || item.siteTransfer, source = new URL(item.url), tiktok = page?.key === "tiktok";
+  const cdn = host => tiktok ? /(^|\.)(?:tiktok\.com|tiktokcdn\.com|tiktokcdn-us\.com|tiktokv\.com|tiktokv\.us)$/i.test(host) : /(^|\.)phncdn\.com$/i.test(host);
   const api = extensionApi();
   const dispatch = api.scripting?.executeScript ? runPlayerCommand : async command => {
     const reply = await api.runtime.sendMessage({type:"PLAYER_TRANSFER", command});
@@ -89,7 +100,7 @@ export function playerMediaRequest(item, fallback) {
     const url = new URL(typeof input === "string" ? input : input.url || input.href);
     const method = init.method || input.method || "GET";
     const samePackage = !url.username && !url.password && url.protocol === "https:" &&
-      (url.href === source.href || (item.kind !== "file" && (url.origin === source.origin || (cdn(source.hostname) && cdn(url.hostname)))));
+      (url.href === source.href || (tiktok && cdn(url.hostname)) || (item.kind !== "file" && (url.origin === source.origin || (cdn(source.hostname) && cdn(url.hostname)))));
     if (!samePackage || !["GET","HEAD"].includes(method)) return fallback(input, init);
     const id = crypto.randomUUID(), signal = init.signal || input.signal;
     const command = (operation,request) => dispatch({page,id,operation,request});

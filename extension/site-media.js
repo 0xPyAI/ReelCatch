@@ -5,6 +5,7 @@ const sites = {
   facebook:["facebook.com","fb.watch"], threads:["threads.com","threads.net"], bilibili:["bilibili.com","bilibili.tv"],
   vk:["vk.com","vk.ru","vkvideo.ru"], kick:["kick.com"], ok:["ok.ru"], canva:["canva.com"],
   iqiyi:["iq.com"], twitcasting:["twitcasting.tv"], sociofyme:["sociofyme.com"], chaturbate:["chaturbate.com","chaturbate.eu","chaturbate.global"], osmosis:["osmosis.org"],
+  tiktok:["tiktok.com"],
 };
 const cdns = {
   facebook:["fbcdn.net","fbsbx.com"], threads:["cdninstagram.com","fbcdn.net","instagram.com"],
@@ -13,7 +14,13 @@ const cdns = {
   ok:["mycdn.me","okcdn.ru","odnoklassniki.ru","ok.ru","vkuser.net"], kick:["kick.com","kickcdn.com","playback.live-video.net","cloudfront.net"],
   canva:["canvausercontent.com","canva-static.com"], iqiyi:["iqiyi.com","iqiyipic.com","qiyi.com","qiyipic.com","qy.net"],
   twitcasting:["twitcasting.tv","twitcastingcdn.com"], sociofyme:["cloudfront.net","akamaized.net"], chaturbate:["highwebmedia.com","mmcdn.com"], osmosis:["cloudfront.net"],
+  tiktok:["tiktokcdn.com","tiktokcdn-us.com","tiktokv.com","tiktokv.us","ibyteimg.com"],
 };
+// TikTok's video servers answer only requests from TikTok's own pages.
+export function tiktokMediaHost(value) {
+  const u = https(value);
+  return !!u && ["tiktok.com","tiktokcdn.com","tiktokcdn-us.com","tiktokv.com","tiktokv.us"].some(d => isDomain(u.hostname,d));
+}
 const isDomain = (host, suffix) => host === suffix || host.endsWith("." + suffix);
 function https(value, base) {
   if (typeof value !== "string" || !value.trim() || value.length > 8192 || /[\x00-\x20\\]/.test(value)) return null;
@@ -49,6 +56,7 @@ function sitePermalink(value, site) {
     ok:/\/(?:video(?:embed)?|live)\/\d+\/?$/, canva:/\/(?:watch|view)\/?$/,
     kick:/^\/[\w-]+(?:\/(?:videos?|clips?)\/[\w-]+)?\/?$/, iqiyi:/\/play\/[\w-]+\/?$/,
     twitcasting:/^\/[\w:@-]+(?:\/movie\/\d+)?\/?$/, sociofyme:/^\/(?:video|watch|post|reel)\/[^/]+\/?$/i, chaturbate:/^\/[\w-]+\/?$/, osmosis:/^\/(?:learn|video)\/[^/]+\/?$/,
+    tiktok:/^\/@[\w.-]+\/video\/\d+\/?$/,
   };
   if (!routes[site].test(u.pathname)) return "";
   if (site === "facebook" && /\/(?:watch\/?|(?:permalink|story|video)\.php)$/.test(u.pathname) &&
@@ -232,6 +240,11 @@ export function siteMediaItems(records,frameUrl) {
     if (Array.isArray(raw.captions)) for (const c of raw.captions.slice(0,64)) {
       const url=asset(c?.url,site);
       if (url) entry.tracks.set(url,{url, language:cleanText(c.language,48)||"und", label:cleanText(c.label,120), default:c.default===true});
+    }
+    // Other addresses of the same files. A player's request for one of them joins this card.
+    if (Array.isArray(raw.aliases)) for (const value of raw.aliases.slice(0,96)) {
+      const url=asset(value,site);
+      if (url) entry.aliases.add(url);
     }
     if (entry.inlineDash || entry.playlists.size || entry.sources.size) rows.set(key,entry);
   }

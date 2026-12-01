@@ -287,7 +287,7 @@ export function createJobs(engine, release, privateContext = false, hasProcessor
         await deliver(job.id, recipe.item.url, recipe);
       }
     } catch (error) {
-      if (recipe?.copyOriginal && !recipe.item.pornhubPage && !recipe.item.epornerId && !job.streamPaused && job.downloadId == null) return deliverOriginal(job.id, recipe);
+      if (recipe?.copyOriginal && !recipe.item.pornhubPage && !recipe.item.siteTransfer && !recipe.item.epornerId && !job.streamPaused && job.downloadId == null) return deliverOriginal(job.id, recipe);
       await fail(job.id, error);
     }
   }

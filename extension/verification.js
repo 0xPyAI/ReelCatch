@@ -62,7 +62,9 @@ export async function verifyMedia(file, expected = {}, signal) {
     }
     if (duration > 0) report.duration = duration;
     // Allow timestamp rounding, encoder padding and small keyframe-boundary differences.
-    if (expected.duration > 0 && Math.abs(duration - expected.duration) > Math.min(3, Math.max(0.35, expected.duration * 0.02))) {
+    // Sites such as TikTok and YouTube publish whole seconds, so a whole-number length can be up to one second short.
+    const rounding = Number.isInteger(expected.duration) ? 1 : 0.35;
+    if (expected.duration > 0 && Math.abs(duration - expected.duration) > Math.min(3, Math.max(rounding, expected.duration * 0.02))) {
       issues.push("Duration differs from the expected " + Number(expected.duration.toFixed(2)) + " s.");
     }
     if (issues.length) report.status = "warning";

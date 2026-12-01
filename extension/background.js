@@ -15,7 +15,7 @@ import { availableQualities, downloadSource, mediaCatalog, signedResource, xMedi
 import {publishedYoutubeMedia, youtubeVideoId} from "./youtube.js";
 import {publishedVimeoMedia, vimeoPlayerId} from "./vimeo.js";
 import {publishedPlayerSources} from "./published-players.js";
-import {publicMediaSite, publishedSiteData, siteMediaItems} from "./site-media.js";
+import {publicMediaSite, publishedSiteData, siteMediaItems, tiktokMediaHost} from "./site-media.js";
 import {publicResolverPage, knownVideoPage, samePublishedPage, resolvedSiteItem, reconcileSiteItem} from "./site-downloads.js";
 import {youtubePlaybackItems, youtubeDownloadResolver} from "./youtube-downloads.js";
 import {instagramPostCode, publishedInstagramMedia} from "./instagram.js";
@@ -187,7 +187,7 @@ function addCandidate(state, data, frame) {
   const playerItem = item.pornhubId || item.epornerId || item.vimeoId || item.siteMediaId;
   if (frame && item.frame !== frame && (!playerItem || playerId)) { item.frame = frame; dirty = true; }
   if (siteMatch) {
-    for (const key of ["siteMediaId","sitePage","siteDesktop","siteDesktopId","siteInputs","sourceAliases","inlineDash","inlineHls","inlineHlsChildren","originalLanguage"]) {
+    for (const key of ["siteMediaId","sitePage","siteDesktop","siteDesktopId","siteInputs","sourceAliases","inlineDash","inlineHls","inlineHlsChildren","originalLanguage","siteTransfer"]) {
       if (JSON.stringify(item[key]) === JSON.stringify(data[key])) continue;
       if (data[key] === undefined) delete item[key]; else item[key] = data[key];
       dirty = true;
@@ -207,6 +207,8 @@ function addCandidate(state, data, frame) {
     item.epornerCheckedUntil = data.epornerCheckedUntil;
     item.epornerLinks = data.epornerLinks;
   }
+  // A file that only its page can read keeps the newest page that played it.
+  if (data.siteTransfer && !siteMatch && JSON.stringify(item.siteTransfer) !== JSON.stringify(data.siteTransfer)) { item.siteTransfer = data.siteTransfer; dirty = true; }
   if (data.pornhubId) {
     if (item.pornhubId !== data.pornhubId || item.hasMaster !== data.hasMaster) dirty = true;
     item.pornhubId = data.pornhubId;
@@ -385,6 +387,10 @@ api.webRequest.onHeadersReceived.addListener(details => {
   }
   // Players read stream pieces with fetch or XMLHttpRequest. A media element reads a whole file itself.
   if (item && details.type === "xmlhttprequest") item.fetched = true;
+  // TikTok's video servers answer only TikTok pages. A file its player read downloads through that page.
+  if (item && tiktokMediaHost(item.url) && /^https:\/\/(?:www|m)\.tiktok\.com$/.test(details.initiator || "")) {
+    item.siteTransfer = {key:"tiktok", tabId:details.tabId, frameId:details.frameId, documentId:details.documentId, origin:details.initiator};
+  }
   if (item) record(details.tabId, [item], details).catch(console.error);
   else if (!fragmentTabs.has(details.tabId) && !["script","stylesheet","image","font"].includes(details.type) &&
       details.statusCode >= 200 && details.statusCode < 300 && isMediaFragment(details.url, details.responseHeaders?.find(h => h.name.toLowerCase() === "content-type")?.value)) {
@@ -542,6 +548,8 @@ function prepareYoutube(tab) {
 async function readSiteDownloads(tab, fresh = false, whenEmpty = false) {
   const page = publicResolverPage(tab.url);
   if (!page || /(^|\.)(?:youtube\.com|youtu\.be|youtube-nocookie\.com)$/.test(new URL(page).hostname)) return;
+  // The resolver's TikTok links belong to its own session. The browser cannot use them.
+  if (publicMediaSite(page) === "tiktok") return;
   // Opening the panel on an unlisted site asks the resolver only when the page scan found nothing to download.
   const quiet = !fresh && !knownVideoPage(page);
   if (quiet && !whenEmpty) return;
@@ -634,6 +642,10 @@ async function readSiteMedia(sender) {
   const timeStamp = Date.now();
   const [page] = await api.scripting.executeScript({target:senderTarget(sender), world:"MAIN", func:publishedSiteData, args:[site]});
   const items = siteMediaItems(page?.result, sender.url);
+  // TikTok's video servers answer only its own pages. Each download reads through this tab.
+  if (site === "tiktok") for (const item of items) {
+    item.siteTransfer = {key:"tiktok", tabId:sender.tab.id, frameId:sender.frameId ?? 0, documentId:sender.documentId, origin:new URL(sender.url).origin};
+  }
   if (items.length) await record(sender.tab.id, items, {...sender, timeStamp, verifyDocument:true});
   return items.flatMap(item => [item.url, ...(item.alternatives || []).map(s => s.url)]);
 }

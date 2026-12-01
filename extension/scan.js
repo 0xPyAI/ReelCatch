@@ -11,7 +11,7 @@
   const eporner = /^(?:www\.)?eporner\.com$/i.test(location.hostname);
   const vimeo = location.hostname === 'player.vimeo.com';
   const ccc = location.origin === 'https://media.ccc.de';
-  const sitePublisher = ccc || /(?:^|\.)(?:facebook\.com|fb\.watch|threads\.(?:net|com)|bilibili\.(?:com|tv)|vk\.(?:com|ru)|vkvideo\.ru|kick\.com|ok\.ru|canva\.com|iq\.com|twitcasting\.tv|sociofyme\.com|chaturbate\.(?:com|eu|global)|osmosis\.org)$/i.test(location.hostname);
+  const sitePublisher = ccc || /(?:^|\.)(?:facebook\.com|fb\.watch|threads\.(?:net|com)|tiktok\.com|bilibili\.(?:com|tv)|vk\.(?:com|ru)|vkvideo\.ru|kick\.com|ok\.ru|canva\.com|iq\.com|twitcasting\.tv|sociofyme\.com|chaturbate\.(?:com|eu|global)|osmosis\.org)$/i.test(location.hostname);
   const taiav = /(?:^|\.)taiav\.com$/i.test(location.hostname);
   const libraryPlayer = '.jwplayer[id],.video-js[id],video-js[id]';
   const selector = [libraryPlayer, 'video', 'audio', 'source', 'track', 'a[href]', 'meta[property^="og:video" i]', 'meta[property^="og:audio" i]',
@@ -668,7 +668,8 @@
       }
       // The worker checks MIME and extension together, including text/plain HLS and XML DASH.
       if (!mediaHint(url, mime)) continue;
-      if (url.searchParams.has('bytestart') || url.searchParams.has('byteend') || /^(?:bytes=)?\d+-\d*$/i.test(url.searchParams.get('range') || '')) continue;
+      if (url.searchParams.has('bytestart') || url.searchParams.has('byteend') || /^(?:bytes=)?\d+-\d*$/i.test(url.searchParams.get('range') || '') ||
+          /^\d+-\d*$/.test(url.searchParams.get('bytes') || '')) continue;
       timedMedia.set(url.href, {url, mime, fetched:['xmlhttprequest','fetch'].includes(entry.initiatorType)});
     }
     if (timedMedia.size && timer === undefined) timer = setTimeout(flush, 100);

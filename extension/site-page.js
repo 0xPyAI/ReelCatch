@@ -196,6 +196,27 @@ export function publishedSiteData(provider) {
     add({id:mid || chan,page:mid?"https://twitcasting.tv/"+chan+"/movie/"+mid:here,title:row.movie?.title||row.title||pageTitle,
       poster:row.thumbnail||poster,sources:["high","medium","low","llhls"].map(k=>source(streams[k]?.url || streams[k],"hls",undefined,undefined,k))});
   }
+  function tiktok(row) {
+    const video=row.video;
+    if (!object(video) || blocked(video) || !(typeof video.playAddr==="string" || list(video.bitrateInfo).length)) return;
+    // After an in-app move to another video, the page data can still describe the first one. Accept only this page's video.
+    const vid=id(row.id), current=/\/video\/(\d+)/.exec(path)?.[1];
+    if (!vid || vid!==current) return;
+    const sources=[], aliases=[];
+    for (const rate of list(video.bitrateInfo).slice(0,32)) {
+      const play=rate?.PlayAddr;
+      if (!object(play) || blocked(rate)) continue;
+      const urls=list(play.UrlList).slice(0,6).map(u=>web(u)).filter(Boolean);
+      if (!urls.length) continue;
+      sources.push(source(urls[0],"file",play.Height,play.Width,rate.GearName));
+      aliases.push(...urls);
+    }
+    for (const extra of [video.playAddr,video.downloadAddr]) { const u=web(extra); if (u) aliases.push(u); }
+    if (!sources.length && aliases.length) sources.push(source(aliases[0],"file",video.height,video.width,"play"));
+    const author=id(row.author?.uniqueId);
+    add({id:vid,page:author?"https://www.tiktok.com/@"+author+"/video/"+vid:here,title:row.desc||pageTitle,
+      poster:video.originCover||video.cover||video.dynamicCover||poster,duration:numeric(video.duration),sources,aliases});
+  }
   function simple(row) {
     const url=row.hls_source || row.hls_url || row.hlsManifestUrl || (provider==="osmosis" && row.hls);
     if (!url && !row.dashManifestUrl && !row.video_url) return;
@@ -203,8 +224,19 @@ export function publishedSiteData(provider) {
     add({id:key,page:here,title:row.title||pageTitle,poster:row.poster||row.thumbnail_url||poster,
       sources:[source(url,"hls"),source(row.dashManifestUrl,"dash"),source(row.video_url,"file")]});
   }
-  const reader={facebook:metaVideo,threads:metaVideo,bilibili,vk,ok,kick,iqiyi,twitcasting,canva:simple,sociofyme:simple,chaturbate:simple,osmosis:simple}[provider];
+  const reader={facebook:metaVideo,threads:metaVideo,bilibili,vk,ok,kick,iqiyi,twitcasting,tiktok,canva:simple,sociofyme:simple,chaturbate:simple,osmosis:simple}[provider];
   if (!reader) return [];
+  if (provider==="tiktok") {
+    // A video page describes its own video once, in its rehydration data. TikTok can mark an ordinary
+    // post with a promotion flag, so the general advertisement filter does not apply to this one record.
+    for (const script of document.querySelectorAll("script:not([src])")) {
+      const raw=script.textContent;
+      if (!raw || raw.length>4*1024*1024 || !raw.includes('"webapp.video-detail"')) continue;
+      const item=parse(raw)?.__DEFAULT_SCOPE__?.["webapp.video-detail"]?.itemInfo?.itemStruct;
+      if (object(item)) tiktok(item);
+    }
+    return rows;
+  }
   function walk(data,initial={}) {
     if (!data || typeof data!=="object") return;
     const visited=new WeakSet(),pending=[[data,initial]];
