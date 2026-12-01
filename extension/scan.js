@@ -81,6 +81,9 @@
     const item = { ...previous?.item, url: url.href };
     if (fields.playingType) item.playingType = fields.playingType;
     if (fields.hasAudio) item.hasAudio = true;
+    // Only a URL that the page's script fetched, and no element or declaration named, stays marked as fetched.
+    if (fields.fetched && !previous) item.fetched = true;
+    else if (!fields.fetched) delete item.fetched;
     let titleRank = previous?.titleRank || 0;
     if (fields.title && rank >= titleRank) {
       item.title = fields.title.trim().slice(0, 240);
@@ -98,7 +101,8 @@
     if (fields.alternatives && JSON.stringify(fields.alternatives) !== JSON.stringify(item.alternatives || [])) item.alternatives = fields.alternatives;
     // Keep the most informative metadata across repeated events and source tags.
     player = player || Boolean(previous?.player);
-    if (previous && player === previous.player && titleRank === previous.titleRank && Object.keys(item).every(key => item[key] === previous.item[key])) return;
+    if (previous && player === previous.player && titleRank === previous.titleRank && Object.keys(item).length === Object.keys(previous.item).length &&
+        Object.keys(item).every(key => item[key] === previous.item[key])) return;
     const entry = { item, titleRank, player };
     seen.delete(url.href);
     seen.set(url.href, entry);
@@ -450,6 +454,9 @@
       const url = mediaUrl(element.getAttribute('href'));
       const mime = element.getAttribute('type') || '';
       if (!mediaHint(url, mime)) return;
+      // A wiki's page about a file ends with the file's name, after a namespace such as File: or Special:.
+      // That address is a web page on the same site, not the media file.
+      if (!mime && !element.hasAttribute('download') && url.origin === location.origin && /\/[A-Za-z][\w-]*(?::|%3A)[^/]/i.test(url.pathname)) return;
       const title = element.getAttribute('download') || element.getAttribute('title') || '';
       const image = element.querySelector('img');
       add(changes, url, { title, mime, poster: image?.currentSrc || image?.getAttribute('src') }, 2);
@@ -517,7 +524,7 @@
     checkPage();
     const changes = new Map();
     const budget = {characters: 1024 * 1024, nodes: 5000};
-    for (const {url, mime} of timedMedia.values()) add(changes, url, {mime}, 0);
+    for (const {url, mime, fetched} of timedMedia.values()) add(changes, url, {mime, fetched}, 0);
     timedMedia.clear();
     if (reportSources) changes.observed = new Set();
     // An inserted container and its descendants can appear in the same mutation delivery.
@@ -662,7 +669,7 @@
       // The worker checks MIME and extension together, including text/plain HLS and XML DASH.
       if (!mediaHint(url, mime)) continue;
       if (url.searchParams.has('bytestart') || url.searchParams.has('byteend') || /^(?:bytes=)?\d+-\d*$/i.test(url.searchParams.get('range') || '')) continue;
-      timedMedia.set(url.href, {url, mime});
+      timedMedia.set(url.href, {url, mime, fetched:['xmlhttprequest','fetch'].includes(entry.initiatorType)});
     }
     if (timedMedia.size && timer === undefined) timer = setTimeout(flush, 100);
   }

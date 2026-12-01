@@ -1,0 +1,166 @@
+[
+ {
+  "name": "w3schools",
+  "url": "https://www.w3schools.com/html/html5_video.asp"
+ },
+ {
+  "name": "mdn",
+  "url": "https://interactive-examples.mdn.mozilla.net/pages/tabbed/video.html"
+ },
+ {
+  "name": "hlsjs",
+  "url": "https://hlsjs.video-dev.org/demo/"
+ },
+ {
+  "name": "dashjs",
+  "url": "https://reference.dashif.org/dash.js/latest/samples/getting-started/auto-load-single-video.html"
+ },
+ {
+  "name": "shaka",
+  "url": "https://shaka-player-demo.appspot.com/demo/#asset=https://storage.googleapis.com/shaka-demo-assets/angel-one/dash.mpd;panel=HOME;build=uncompiled"
+ },
+ {
+  "name": "plyr",
+  "url": "https://plyr.io/"
+ },
+ {
+  "name": "jwplatform",
+  "url": "https://content.jwplatform.com/players/nPripu9l-ALJ3XQCI.html"
+ },
+ {
+  "name": "brightcove",
+  "url": "https://players.brightcove.net/1507807800001/default_default/index.html?videoId=6071787405001"
+ },
+ {
+  "name": "cloudflare",
+  "url": "https://iframe.videodelivery.net/5d5bc37ffcf54c9b82e996823bffbb81"
+ },
+ {
+  "name": "wistia",
+  "url": "https://fast.wistia.net/embed/iframe/e4a27b971d"
+ },
+ {
+  "name": "yt-embed",
+  "url": "https://www.w3schools.com/html/tryit.asp?filename=tryhtml_youtubeiframe"
+ },
+ {
+  "name": "youtube",
+  "url": "https://www.youtube.com/watch?v=aqz-KE-bpKQ"
+ },
+ {
+  "name": "vimeo",
+  "url": "https://vimeo.com/76979871"
+ },
+ {
+  "name": "dailymotion",
+  "url": "https://www.dailymotion.com/video/x5kesuj"
+ },
+ {
+  "name": "ted",
+  "url": "https://www.ted.com/talks/sir_ken_robinson_do_schools_kill_creativity"
+ },
+ {
+  "name": "archive",
+  "url": "https://archive.org/details/BigBuckBunny_124"
+ },
+ {
+  "name": "wikimedia",
+  "url": "https://commons.wikimedia.org/wiki/File:Big_Buck_Bunny_4K.webm"
+ },
+ {
+  "name": "bilibili",
+  "url": "https://www.bilibili.com/video/BV1GJ411x7h7"
+ },
+ {
+  "name": "okru",
+  "url": "https://ok.ru/video/8540390816"
+ },
+ {
+  "name": "rumble",
+  "url": "https://rumble.com/vdmum1-moose-the-dog-helps-girls-dig-a-snow-fort.html"
+ },
+ {
+  "name": "odysee",
+  "url": "https://odysee.com/@BrodieRobertson:5/apple-is-tracking-everything-you-do-on:e"
+ },
+ {
+  "name": "twitch-clip",
+  "url": "https://clips.twitch.tv/FaintLightGullWholeWheat"
+ },
+ {
+  "name": "twitch-vod",
+  "url": "https://www.twitch.tv/videos/2931942986"
+ },
+ {
+  "name": "reddit",
+  "url": "https://www.reddit.com/r/videos/comments/6rrwyj/that_small_heart_attack/"
+ },
+ {
+  "name": "streamable",
+  "url": "https://streamable.com/moo"
+ },
+ {
+  "name": "imgur",
+  "url": "https://imgur.com/A61SaA1"
+ },
+ {
+  "name": "soundcloud",
+  "url": "https://soundcloud.com/ethmusic/lostin-powers-she-so-heavy"
+ },
+ {
+  "name": "x",
+  "url": "https://x.com/i/web/status/910031516746514432"
+ },
+ {
+  "name": "tiktok",
+  "url": "https://www.tiktok.com/@scout2015/video/6718335390845095173"
+ },
+ {
+  "name": "facebook",
+  "url": "https://www.facebook.com/facebook/videos/10153231379946729/"
+ },
+ {
+  "name": "bitchute",
+  "url": "https://www.bitchute.com/video/UGlrF9o9b-Q/"
+ },
+ {
+  "name": "peertube",
+  "url": "https://framatube.org/w/9c9de5e8-0a1e-484a-b099-e80766180a6d"
+ },
+ {
+  "name": "instagram",
+  "url": "https://www.instagram.com/p/aye83DjauH/"
+ },
+ {
+  "name": "pinterest",
+  "url": "https://www.pinterest.com/pin/664281013778109217/"
+ },
+ {
+  "name": "coub",
+  "url": "https://coub.com/view/5u5n1"
+ },
+ {
+  "name": "mixcloud",
+  "url": "https://www.mixcloud.com/dholbach/cryptkeeper/"
+ },
+ {
+  "name": "bandcamp",
+  "url": "https://youtube-dl.bandcamp.com/track/youtube-dl-test-song"
+ },
+ {
+  "name": "vimeo-player",
+  "url": "https://player.vimeo.com/video/76979871"
+ },
+ {
+  "name": "9gag",
+  "url": "https://9gag.com/gag/ae5Ag7B"
+ },
+ {
+  "name": "loom",
+  "url": "https://www.loom.com/share/43d05f362f734614a2e81b4694a3a523"
+ },
+ {
+  "name": "tumblr",
+  "url": "https://tatianamaslanydaily.tumblr.com/post/54196191430/orphan-black-dvd-extra-behind-the-scenes"
+ }
+]

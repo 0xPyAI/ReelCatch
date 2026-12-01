@@ -1,5 +1,5 @@
 import {extensionApi, hasOffscreenDocument} from "./platform.js";
-import { classifyMedia, fromResponse, isMediaFragment, safeFilename } from "./discovery.js";
+import { classifyMedia, fromResponse, isMediaFragment, safeFilename, segmentFamily } from "./discovery.js";
 import {captureFile, pruneCaptures} from "./capture-store.js";
 import {scanFacts} from "./diagnostics.js";
 import {renewedRecipe} from "./renewal.js";
@@ -144,8 +144,28 @@ function addCandidate(state, data, frame) {
   }
   const format = data.kind ? {kind: data.kind, ext: data.ext, mediaType: data.mediaType} : classifyMedia(url, data.mime);
   if (!current && !format) return false;
+  if (!current && data.fetched && format.kind === "file") {
+    // A player that fetches three numbered siblings in one frame is reading a stream in pieces.
+    // The pieces are not separate videos. Later pieces from the same server are recognized at once.
+    const family = segmentFamily(url), server = frame + " " + new URL(url).origin;
+    const known = family && (state.segmentFamilies?.includes(family) || state.segmentServers?.includes(server));
+    const pieces = family && !known ? state.items.filter(i => i.fetched && i.frame === frame && segmentFamily(i.url) === family) : [];
+    if (known || pieces.length >= 2) {
+      const before = state.items.length;
+      state.items = state.items.filter(i => !(i.fetched && i.frame === frame && segmentFamily(i.url) && server === frame + " " + new URL(i.url).origin));
+      if (!known) {
+        state.segmentFamilies = [...(state.segmentFamilies || []), family].slice(-24);
+        state.segmentServers = [...new Set([...(state.segmentServers || []), server])].slice(-8);
+      }
+      const changed = !known || !state.fragments || state.items.length !== before;
+      state.fragments = true;
+      return changed;
+    }
+  }
   const item = current || {id: data.instagramId || crypto.randomUUID(), url, ...format};
   let dirty = !current;
+  if (!current && data.fetched && format.kind === "file") item.fetched = true;
+  else if (current?.fetched && !data.fetched) { delete item.fetched; dirty = true; }
   const previousSources = item.declaredSources;
   const previousAliases = item.sourceAliases;
   if (data.youtubeResolved) {
@@ -358,6 +378,8 @@ api.webRequest.onHeadersReceived.addListener(details => {
     else upcomingMedia.delete(details.tabId);
     return;
   }
+  // Players read stream pieces with fetch or XMLHttpRequest. A media element reads a whole file itself.
+  if (item && details.type === "xmlhttprequest") item.fetched = true;
   if (item) record(details.tabId, [item], details).catch(console.error);
   else if (!fragmentTabs.has(details.tabId) && !["script","stylesheet","image","font"].includes(details.type) &&
       details.statusCode >= 200 && details.statusCode < 300 && isMediaFragment(details.url, details.responseHeaders?.find(h => h.name.toLowerCase() === "content-type")?.value)) {
@@ -444,12 +466,54 @@ function readYoutubeDownloads(tab, fresh = false) {
   return pending;
 }
 
-async function readSiteDownloads(tab, fresh = false) {
+// Any page can embed YouTube players. Each embed resolves through its own video ID and keeps its frame.
+async function readYoutubeEmbeds(tab, fresh = false) {
+  const frames = await api.webNavigation.getAllFrames({tabId:tab.id}).catch(() => null);
+  const watch = youtubeVideoId(tab.url), embeds = new Map();
+  for (const frame of frames || []) {
+    const videoId = frame.frameId > 0 && (!frame.documentLifecycle || frame.documentLifecycle === "active") && youtubeVideoId(frame.url);
+    if (videoId && videoId !== watch && !embeds.has(videoId)) embeds.set(videoId, frame.frameId);
+    if (embeds.size === 4) break;
+  }
+  await Promise.all([...embeds].map(([videoId, frameId]) => {
+    const key = tab.id + "/" + videoId;
+    if (youtubeTabs.has(key)) return youtubeTabs.get(key);
+    const embedded = async () => {
+      const frame = await api.webNavigation.getFrame({tabId:tab.id, frameId}).catch(() => null);
+      return frame && youtubeVideoId(frame.url) === videoId && (!frame.documentLifecycle || frame.documentLifecycle === "active") ? frame : null;
+    };
+    const mark = phase => inOrder(catalogKey(tab.id), async () => {
+      const state = await readCatalog(tab.id);
+      if (!await embedded()) return;
+      state.youtubeEmbeds = {...state.youtubeEmbeds, [videoId]:{phase, at:Date.now()}};
+      await storeCatalog(tab.id, state);
+    });
+    const run = async () => {
+      const previous = (await readCatalog(tab.id)).youtubeEmbeds?.[videoId];
+      if (!fresh && previous && previous.phase !== "loading" && Date.now() - previous.at < (previous.phase === "ready" ? 900000 : 30000)) return;
+      await mark("loading");
+      try {
+        const source = await resolveYoutube(videoId);
+        const frame = await embedded();
+        if (!frame) return;
+        await record(tab.id, [{...source, youtubeFrameId:frameId}], {tab, frameId, documentId:frame.documentId, url:frame.url});
+        await mark("ready");
+      } catch { await mark("error"); }
+    };
+    const pending = run().finally(() => youtubeTabs.delete(key));
+    youtubeTabs.set(key, pending);
+    return pending;
+  }));
+}
+
+async function readSiteDownloads(tab, fresh = false, whenEmpty = false) {
   const page = publicResolverPage(tab.url);
-  if (!page || /(^|\.)(?:youtube\.com|youtu\.be|youtube-nocookie\.com)$/.test(new URL(page).hostname) ||
-      (!fresh && !knownVideoPage(page))) return;
+  if (!page || /(^|\.)(?:youtube\.com|youtu\.be|youtube-nocookie\.com)$/.test(new URL(page).hostname)) return;
+  // Opening the panel on an unlisted site asks the resolver only when the page scan found nothing to download.
+  const quiet = !fresh && !knownVideoPage(page);
+  if (quiet && !whenEmpty) return;
   const state = await readCatalog(tab.id);
-  if (state.scanFrames?.[0]?.protected) return;
+  if (state.scanFrames?.[0]?.protected || (quiet && catalogFor(state).items.length)) return;
   const vimeo = vimeoPlayerId(page), instagram = instagramPostCode(page);
   const pornhub = pornhubVideoKey(page), eporner = epornerWatchId(page);
   if (state.items.some(item => (item.frame === "frame-0" || item.frame === state.documentId) &&
@@ -459,13 +523,13 @@ async function readSiteDownloads(tab, fresh = false) {
   if (siteLookups.has(key)) return siteLookups.get(key);
   const previous = state.siteResolution;
   if (!fresh && previous?.page === page && previous.phase !== "loading" &&
-      Date.now() - previous.at < (previous.phase === "ready" ? 900000 : 30000)) return;
+      Date.now() - previous.at < (previous.phase === "ready" ? 900000 : previous.quiet ? 600000 : 30000)) return;
   const active = current => mediaUrl(current.pageUrl || tab.url) === page &&
     (!state.documentId || state.documentId === current.documentId) && state.since === current.since;
   const status = (phase, message = "") => inOrder(catalogKey(tab.id), async () => {
     const current = await readCatalog(tab.id);
     if (!active(current)) return;
-    current.siteResolution = {page, phase, message, at:Date.now()};
+    current.siteResolution = {page, phase, message, at:Date.now(), ...(quiet ? {quiet:true} : {})};
     await storeCatalog(tab.id, current);
   });
   const run = async () => {
@@ -909,8 +973,9 @@ async function fromPanel(message) {
       const state = await readCatalog(tabId);
       if (youtubeVideoId(tab.url)) await readYoutube({tab, frameId:0, documentId:state.documentId});
     }
-    if (youtubeVideoId(tab.url)) await readYoutubeDownloads(tab, !!message.fresh);
-    else await readSiteDownloads(tab, !!message.fresh);
+    await Promise.all([
+      youtubeVideoId(tab.url) ? readYoutubeDownloads(tab, !!message.fresh) : readSiteDownloads(tab, !!message.fresh, true),
+      readYoutubeEmbeds(tab, !!message.fresh)]);
     await inOrder(catalogKey(tabId), async () => updateBadge(tabId, await readCatalog(tabId)));
     return true;
   }
@@ -1085,8 +1150,8 @@ api.runtime.onMessage.addListener((message, sender, respond) => {
     work = readYoutube(sender);
   } else if (message.type === "DISCOVER" && sender.tab && Array.isArray(message.items) && (mediaUrl(sender.url) ||
       (sender.frameId > 0 && embeddedDocument.test(sender.url) && mediaUrl(sender.tab.url)))) {
-    const items = message.items.filter(item => item && typeof item === "object").map(({url, mime, title, width, height, duration, hasAudio, captions, poster, alternatives, playingType}) =>
-      ({url, mime, title, width, height, duration, hasAudio, captions, poster, alternatives, playingType}));
+    const items = message.items.filter(item => item && typeof item === "object").map(({url, mime, title, width, height, duration, hasAudio, captions, poster, alternatives, playingType, fetched}) =>
+      ({url, mime, title, width, height, duration, hasAudio, captions, poster, alternatives, playingType, ...(fetched === true ? {fetched:true} : {})}));
     work = discover(sender, items, message.pageCaptions, message.facts);
   } else if (sender.url === workerUrl && message.type === "PLAYER_TRANSFER") {
     work = runPlayerCommand(message.command);

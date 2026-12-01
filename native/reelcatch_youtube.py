@@ -16,6 +16,7 @@ import struct
 import subprocess
 import sys
 import tempfile
+import urllib.error
 import urllib.request
 from urllib.parse import urlsplit
 from xml.etree import ElementTree as ET
@@ -51,6 +52,25 @@ def public_url(value):
         return False
     except ValueError:
         return False
+
+
+class NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, *args, **kwargs):
+        return None
+
+
+def playlist_answers(url):
+    """Tell whether a playlist address accepts an ordinary anonymous request. Only a clear refusal counts as no."""
+    request = urllib.request.Request(url, headers={"Accept": "*/*", "User-Agent":
+        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0.0.0 Safari/537.36"})
+    try:
+        with urllib.request.build_opener(NoRedirect).open(request, timeout=8) as reply:
+            reply.read(1)
+        return True
+    except urllib.error.HTTPError as error:
+        return error.code not in (401, 403, 404, 410)
+    except (OSError, ValueError):
+        return True
 
 
 def direct_manifest(videos, audios, duration, language, byte_ranges=False):
@@ -126,7 +146,7 @@ def sources(info, video_id):
     raise ValueError("YouTube returned no downloadable adaptive streams for this video.")
 
 
-def site_sources(info, page):
+def site_sources(info, page, answers=None):
     if info.get("_type", "video") != "video" or info.get("has_drm") or info.get("live_status") == "is_upcoming":
         raise ValueError("Open an individual playable video on this site.")
     if not info.get("id") or not info.get("extractor_key"):
@@ -134,7 +154,7 @@ def site_sources(info, page):
     direct_types = {"mp4": "video/mp4", "webm": "video/webm", "mov": "video/quicktime", "m4a": "audio/mp4",
                     "mp3": "audio/mpeg", "ogg": "audio/ogg", "opus": "audio/ogg", "flac": "audio/flac",
                     "aac": "audio/aac", "wav": "audio/wav"}
-    alternatives, videos, audios = {}, [], []
+    alternatives, videos, audios, masters = {}, [], [], {}
 
     def add(url, mime, fmt, playlist=False):
         if url not in alternatives:
@@ -153,7 +173,10 @@ def site_sources(info, page):
         if video == audio == "none":
             continue
         if protocol in ("m3u8_native", "m3u8"):
-            master = master if public_url(master) else url
+            # Some sites sign the master playlist for their own player only. Each rendition's playlist still answers.
+            if answers and public_url(master) and master != url and master not in masters and len(masters) < 4:
+                masters[master] = answers(master)
+            master = master if public_url(master) and masters.get(master, True) else url
             add(master, "application/vnd.apple.mpegurl", fmt, playlist=master != url)
         elif protocol == "http_dash_segments" and public_url(master):
             add(master, "application/dash+xml", fmt, playlist=True)
@@ -220,7 +243,7 @@ def resolve(request):
             raise ValueError("The resolver found no public playback sources for this page.")
         raise ValueError("YouTube could not supply the formats. Run ReelCatch setup to update yt-dlp, then scan again.")
     info = json.loads(run.stdout)
-    return site_sources(info, page) if page is not None else sources(info, video_id)
+    return site_sources(info, page, playlist_answers) if page is not None else sources(info, video_id)
 
 
 def serve():

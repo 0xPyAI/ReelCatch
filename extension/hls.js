@@ -16,6 +16,45 @@ function anonymousFetch(url, init) {
   return fetch(url, {...init, credentials: "omit"});
 }
 
+// A signed playlist can expect its own query string on every address it lists. When a listed address
+// without a query is refused, ask once more with the query of the playlist above it. After one such
+// success, the addresses under that playlist carry the query from the start. The query never leaves
+// the playlist's own server and folder.
+export function signedPlaylistFetch(fetchMedia = anonymousFetch) {
+  if (fetchMedia.learn) return fetchMedia;
+  const scopes = [];
+  const send = async (input, init) => {
+    const text = typeof input === "string" ? input : input.url || input.href;
+    const url = new URL(text);
+    const scope = url.search ? null : scopes.find(s => s.origin === url.origin && url.pathname.startsWith(s.folder));
+    if (!scope) return fetchMedia(input, init);
+    if (scope.needed) return fetchMedia(text + scope.search, init);
+    const response = await fetchMedia(input, init);
+    if (![401, 403].includes(response.status)) return response;
+    const signed = await fetchMedia(text + scope.search, init);
+    if (!signed.ok) {
+      await signed.body?.cancel();
+      return response;
+    }
+    await response.body?.cancel();
+    scope.needed = true;
+    return signed;
+  };
+  send.learn = address => {
+    const url = new URL(address);
+    if (!url.search) return;
+    const folder = url.pathname.slice(0, url.pathname.lastIndexOf("/") + 1);
+    const known = scopes.findIndex(s => s.origin === url.origin && s.folder === folder);
+    const needed = known >= 0 && scopes[known].needed && scopes[known].search === url.search;
+    if (known >= 0) scopes.splice(known, 1);
+    scopes.push({origin: url.origin, folder, search: url.search, needed});
+    // The deepest folder wins for an address below several signed playlists.
+    scopes.sort((a, b) => b.folder.length - a.folder.length);
+    if (scopes.length > 16) scopes.pop();
+  };
+  return send;
+}
+
 function httpUrl(value, base) {
   const url = new URL(value, base);
   if (!["http:", "https:"].includes(url.protocol) || url.username || url.password) {
@@ -148,6 +187,7 @@ async function readPlaylist(url, signal, {inherited = new Map(), cache = "defaul
   if (raw[0].trim() !== "#EXTM3U") {
     throw new Error("The site did not return an HLS playlist.");
   }
+  fetchMedia.learn?.(finalUrl);
   const definitions = new Map();
   const keyUrls = new Set();
   const lines = [];
@@ -288,6 +328,7 @@ async function sampleVodBitrate(playlist, signal, fetchMedia = anonymousFetch) {
 }
 
 export async function inspectHls(url, signal, fetchMedia, details = false) {
+  fetchMedia = signedPlaylistFetch(fetchMedia);
   const playlist = await readPlaylist(url, signal, {fetchMedia});
   const variants = await choices(playlist);
   let sample = playlist;
@@ -315,6 +356,7 @@ export async function inspectHls(url, signal, fetchMedia, details = false) {
 }
 
 export async function hlsSamples(url, options, signal, fetchMedia) {
+  fetchMedia = signedPlaylistFetch(fetchMedia);
   const root = await readPlaylist(url, signal, {fetchMedia});
   const variants = await choices(root);
   const track = options.choice?.startsWith("audio-hls/") && audioPlaylists(root).find(t => t.id === options.choice);
@@ -344,6 +386,7 @@ export async function hlsSamples(url, options, signal, fetchMedia) {
 }
 
 export async function inspectHlsTracks(url, signal, fetchMedia, choice) {
+  fetchMedia = signedPlaylistFetch(fetchMedia);
   const playlist = await readPlaylist(url, signal, {fetchMedia});
   const group = choice && choice !== "auto" && !choice.startsWith("audio-hls/")
     ? selectedVariant(await choices(playlist), choice)?.fields?.get("AUDIO") : undefined;
@@ -713,6 +756,7 @@ function variantMaster(playlist, variant, language) {
 
 // Give an explicit preview the selected variant and its matching soundtrack, keeping relative child playlists on their real URLs.
 export async function hlsPreviewSource(url, choice, language, signal, fetchMedia) {
+  fetchMedia = signedPlaylistFetch(fetchMedia);
   const root = await readPlaylist(url,signal,{fetchMedia});
   if (choice.startsWith("audio-hls/")) {
     const track = audioPlaylists(root).find(q => q.id === choice);
@@ -781,6 +825,7 @@ async function createInput(playlist, variant, signal, settings) {
 }
 
 export async function saveHls(url, choiceId, writable, settings = {}) {
+  settings = {...settings, fetchMedia: signedPlaylistFetch(settings.fetchMedia)};
   const {signal, onProgress, recordLive, maxDuration} = settings;
   const audioChoice = choiceId?.startsWith("audio-hls/") && choiceId;
   const controller = new AbortController();

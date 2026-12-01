@@ -179,12 +179,13 @@ function renderMedia() {
   const videoId = youtubeVideoId(tab?.url);
   const resolver = videoId ? pageState.youtubeResolution : pageState.siteResolution;
   const matchesPage = resolver && (videoId ? resolver.videoId === videoId : resolver.page === tab?.url?.split("#")[0]);
+  // An automatic lookup on an unlisted site stays silent unless it is still running.
   const showResolver = matchesPage && resolver.phase !== "ready" && (resolver.phase === "loading" ||
-    (videoId ? !list.some(item => item.youtubeId === videoId && item.hasMaster) : !list.length));
+    (!resolver.quiet && (videoId ? !list.some(item => item.youtubeId === videoId && item.hasMaster) : !list.length)));
   $("youtube-formats").hidden = !showResolver;
   if (showResolver) {
     $("youtube-format-status").textContent = resolver.phase === "loading" ?
-      (videoId ? "Finding downloadable YouTube qualities…" : "Checking this video’s available formats…") :
+      (videoId ? "Finding downloadable YouTube qualities…" : resolver.quiet ? "Looking for media sources on this page…" : "Checking this video’s available formats…") :
       resolver.phase === "missing" ? "Run the setup included in your ReelCatch download to find more media sources." : resolver.message;
     $("youtube-setup").hidden = resolver.phase !== "missing";
   }

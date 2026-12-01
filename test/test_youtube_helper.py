@@ -6,9 +6,10 @@ from pathlib import Path
 import sys
 from tempfile import TemporaryDirectory
 import unittest
+import urllib.error
 from unittest.mock import MagicMock, patch
 from xml.etree import ElementTree as ET
-from native.reelcatch_youtube import FIREFOX_ID, HOST, chromium_id, install, install_downloader, public_url, resolve, site_sources, sources
+from native.reelcatch_youtube import FIREFOX_ID, HOST, chromium_id, install, install_downloader, playlist_answers, public_url, resolve, site_sources, sources
 
 
 class BundledSetup(unittest.TestCase):
@@ -109,6 +110,27 @@ class PublicSiteFormats(unittest.TestCase):
             site_sources({**info, "has_drm": True}, self.page)
         with self.assertRaises(ValueError):
             site_sources({**info, "_type": "playlist"}, self.page)
+
+    def test_refused_master_playlist_yields_each_rendition_playlist(self):
+        variants = [{"format_id": "hls-" + str(height), "protocol": "m3u8_native", "vcodec": "avc1", "acodec": "mp4a.40.2",
+                     "width": height * 16 // 9, "height": height, "manifest_url": self.hls,
+                     "url": self.hls.replace("master", str(height))} for height in (720, 360)]
+        info = {"id": "123456", "extractor_key": "Example", "duration": 31, "formats": variants}
+        asked = []
+        refused = site_sources(info, self.page, lambda url: asked.append(url) or False)
+        self.assertEqual(asked, [self.hls])
+        self.assertEqual([(s["url"], s["height"]) for s in refused["alternatives"]], [(v["url"], v["height"]) for v in variants])
+        accepted = site_sources(info, self.page, lambda url: True)
+        self.assertEqual([s["url"] for s in accepted["alternatives"]], [self.hls])
+        self.assertNotIn("height", accepted["alternatives"][0])
+        opener = MagicMock()
+        with patch("urllib.request.build_opener", return_value=opener):
+            opener.open.side_effect = urllib.error.HTTPError(self.hls, 403, "Forbidden", {}, None)
+            self.assertFalse(playlist_answers(self.hls))
+            opener.open.side_effect = urllib.error.HTTPError(self.hls, 302, "Found", {}, None)
+            self.assertTrue(playlist_answers(self.hls))
+            opener.open.side_effect = TimeoutError()
+            self.assertTrue(playlist_answers(self.hls))
 
     def test_site_request_uses_named_extractors_and_rejects_non_public_destinations(self):
         for value in ["https://localhost/watch", "https://127.0.0.1/movie", "https://name:pw@ok.ru/video/1",

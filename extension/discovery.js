@@ -147,6 +147,16 @@ export function isMediaFragment(value, mime = "") {
     !!(isFragmentName(url, name) || isFragmentName(url, query) || mediaRange || xMediaSource(url)?.fragment || youtubeMediaSource(url)?.fragment);
 }
 
+// Stream pieces often carry an ordinary media extension and differ only by a counter, such as
+// video_12.m4v or 7.mp4. The family names every sibling of one such counter. Query strings are ignored.
+export function segmentFamily(value) {
+  const url = parseUrl(value);
+  if (!url) return '';
+  const name = decoded(url.pathname.split('/').pop());
+  const numbered = /^(.*?)\d+(\D*\.(?:mp4|m4v|m4a|webm|aac|mp3))$/i.exec(name);
+  return numbered ? url.origin + url.pathname.slice(0, url.pathname.lastIndexOf('/') + 1) + numbered[1] + '#' + numbered[2].toLowerCase() : '';
+}
+
 export function safeFilename(title, ext) {
   const requested = typeof ext === 'string' ? ext.toLowerCase() : '';
   const suffix = format(requested) || ['vtt', 'srt'].includes(requested) ? requested : 'mp4';

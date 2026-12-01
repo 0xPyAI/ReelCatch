@@ -8,8 +8,10 @@ export function xMediaSource(value) {
   let url;
   try { url = value instanceof URL ? value : new URL(value); } catch { return null; }
   if (url.hostname !== "video.twimg.com" || url.port || url.username || url.password || !["https:", "http:"].includes(url.protocol)) return null;
-  const path = /^\/(amplify_video|ext_tw_video)\/(\d+)\/(?:pu\/)?(pl|vid)\/(.+)$/i.exec(url.pathname);
+  const path = /^\/(amplify_video|ext_tw_video)\/(\d+)\/(?:pu\/)?(pl|vid|aud)\/(.+)$/i.exec(url.pathname);
   if (!path) return null;
+  // A soundtrack's pieces live under aud/. Its playlists stay under pl/ with the video's.
+  if (path[3].toLowerCase() === "aud") return {fragment:true};
   const playlist = path[3].toLowerCase() === "pl";
   const parts = path[4].split("/");
   if (parts.slice(0, -1).some(part => /^(?:storyboards?|thumbnails?|sprites?|i-?frames?)$/i.test(part))) return {fragment:true};
@@ -179,6 +181,8 @@ export function mediaCatalog(rawItems, pageUrl, documentId) {
     if (youtubeInterfaceSound(item.url)) continue;
     const source = yt || xMediaSource(item.url);
     if (source?.fragment) continue;
+    // No complete video is this small. Such a file is a stream's first piece, a probe, or caption text sent as video.
+    if (!yt && item.kind === "file" && item.mediaType === "video" && item.bytes > 0 && item.bytes < 16384 && !item.declaredSources?.length) continue;
     const youtubeId = yt && (item.youtubeId || assets.get(yt.asset) || yt.publicId);
     const owner = owners.get(item) || item;
     const id = yt ? "youtube/" + (youtubeId || yt.asset) : source?.id || owner.id || owner.url;
