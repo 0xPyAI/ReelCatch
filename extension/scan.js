@@ -9,7 +9,9 @@
   const instagram = /^(?:(?:www|m)\.)?instagram\.com$/i.test(location.hostname);
   const pornhub = /(^|\.)pornhub\.(com|org|net)$/i.test(location.hostname);
   const eporner = /^(?:www\.)?eporner\.com$/i.test(location.hostname);
-  const selector = ['video', 'audio', 'source', 'track', 'a[href]', 'meta[property^="og:video" i]', 'meta[property^="og:audio" i]',
+  const vimeo = location.hostname === 'player.vimeo.com';
+  const libraryPlayer = '.jwplayer[id],.video-js[id],video-js[id]';
+  const selector = [libraryPlayer, 'video', 'audio', 'source', 'track', 'a[href]', 'meta[property^="og:video" i]', 'meta[property^="og:audio" i]',
     'meta[name^="og:video" i]', 'meta[name^="og:audio" i]', '[itemprop~="contentUrl" i]',
     'meta[name^="twitter:player:stream" i]', 'meta[property^="twitter:player:stream" i]',
     'script[type="application/ld+json" i]', 'script[type="application/json" i]', '[data-setup]', '[data-sources]',
@@ -26,6 +28,7 @@
   let resourceSince = 0, instagramDirty = instagram, instagramLookup = false;
   let pornhubDirty = pornhub;
   let epornerDirty = eporner;
+  let vimeoDirty = vimeo;
   let timer;
   let lastScan;
   let lastPageCaptions = '[]';
@@ -192,43 +195,109 @@
     return mimeAliases.get(type) || '';
   }
 
+  function ignoresMedia(row) {
+    return row.drm || row.keySystems || row.is_drm_protected || row.isDrmProtected ||
+      row.contentProtection || row.protectionData || row.licenseUrl || row.licenseServerUrl;
+  }
+
+  function nonMediaType(value) {
+    return typeof value === 'string' && /^(?:text\/(?:html|css|javascript)|image\/|application\/(?:json|ld\+json|pdf|javascript|xhtml\+xml))\b/i.test(value.trim());
+  }
+
+  const skipConfigKey = /^(?:@context|advertising|advertisements?|ads|adBreaks|adConfig|analytics|tracking|tracks|subtitles?|captions?|thumbnails?|images?|recommendations|related|license|licenses)$/i;
+
   function inspectSchema(script, changes, budget) {
     const raw = script.textContent;
     if (!raw || raw.length > 256 * 1024 || raw.length > budget.characters || !budget.nodes) return;
     budget.characters -= raw.length;
     let data;
     try { data = JSON.parse(raw); } catch { return; }
-    const pending = [data];
-    const strings = x => Array.isArray(x) ? x : [x];
+    const pending = [data], rows = [], byId = new Map(), restricted = [];
+    const list = value => {
+      const items = value?.['@list'] ?? value?.['@set'] ?? value;
+      return Array.isArray(items) ? items : items == null ? [] : [items];
+    };
     const field = (obj, name) => obj[name] ?? obj['schema:' + name] ?? obj['https://schema.org/' + name] ?? obj['http://schema.org/' + name];
     const scalar = value => value && typeof value === 'object' ? (value.value ?? value['@value']) : value;
     const dimension = value => typeof value === 'number' || typeof value === 'string' ? Number(value) : undefined;
+    const schemaType = row => list(row['@type']).map(type => typeof type === 'string' &&
+      /^(?:(?:https?:\/\/schema\.org\/)|schema:)?(VideoObject|AudioObject|MediaObject)$/i.exec(type)?.[1]?.toLowerCase()).filter(Boolean);
+    const nodeId = value => {
+      if (typeof value !== 'string' || !value || value.length > 16384) return '';
+      if (value.startsWith('_:')) return value;
+      try { return new URL(value, document.baseURI).href; } catch { return ''; }
+    };
     while (pending.length && budget.nodes > 0) {
       const row = pending.pop();
       if (!row || typeof row !== 'object') continue;
       budget.nodes--;
-      const types = strings(row['@type']);
-      if (types.some(type => typeof type === 'string' && /^(?:(?:https?:\/\/schema\.org\/)|schema:)?(?:VideoObject|AudioObject)$/i.test(type))) {
-        const title = scalar(field(row, 'name'));
-        const audio = types.some(type => typeof type === 'string' && /AudioObject$/i.test(type));
-        const poster = strings(field(row, 'thumbnailUrl') ?? field(row, 'thumbnail')).map(p =>
-          typeof p === 'string' ? p : p?.contentUrl || p?.url || p?.['@id']).find(p => mediaUrl(p));
-        for (const variant of [row, ...strings(field(row, 'encoding'))]) {
-          if (!variant || typeof variant !== 'object') continue;
-          const format = scalar(field(variant, 'encodingFormat') ?? field(row, 'encodingFormat'));
-          for (const entry of strings(field(variant, 'contentUrl'))) {
-            const uri = typeof entry === 'string' ? entry : entry?.['@id'];
-            const url = typeof uri === 'string' && mediaUrl(uri);
-            if (!url) continue;
-            add(changes, url, {title: typeof title === 'string' ? title : '', mime: schemaMime(format, audio), poster,
-              width: dimension(scalar(field(variant, 'width') ?? field(row, 'width'))), height: dimension(scalar(field(variant, 'height') ?? field(row, 'height'))),
-              duration: schemaDuration(field(row, 'duration'))}, 2);
-          }
-        }
+      const id = nodeId(row['@id']);
+      if (id && Object.keys(row).some(key => key !== '@id' && key !== '@context')) {
+        byId.set(id, byId.has(id) ? {...byId.get(id), ...row} : row);
       }
-      for (const child of Object.values(row)) {
+      if (ignoresMedia(row)) { restricted.push(row); continue; }
+      if (row['@type'] && schemaType(row).length) rows.push(row);
+      for (const [key, child] of Object.entries(row)) {
+        if (skipConfigKey.test(key)) continue;
         if (child && typeof child === 'object' && pending.length < budget.nodes) pending.push(child);
       }
+    }
+    // An @id names a node in this script's graph. Only contentUrl identifies the bytes to download.
+    const resolve = value => byId.get(nodeId(typeof value === 'string' ? value : value?.['@id'])) ??
+      (value && typeof value === 'object' ? value : null);
+    const encodings = row => [...list(field(row, 'encoding')), ...list(field(row, 'associatedMedia'))];
+    const blocked = new Set(restricted.map(resolve));
+    for (const row of blocked) {
+      for (const ref of encodings(row)) {
+        const linked = resolve(ref);
+        if (linked) blocked.add(linked);
+      }
+    }
+    const owned = new Set();
+    for (const row of rows) {
+      const owner = resolve(row);
+      for (const ref of encodings(owner)) {
+        const linked = resolve(ref);
+        if (linked && linked !== owner) owned.add(linked);
+      }
+    }
+    const processed = new Set();
+    // Visit owners before their named encodings, regardless of the order of @graph entries.
+    const ordered = [...rows.filter(row => !owned.has(resolve(row))), ...rows.filter(row => owned.has(resolve(row)))];
+    for (const row of ordered) {
+      const owner = resolve(row);
+      if (processed.has(owner) || blocked.has(owner) || ignoresMedia(owner)) continue;
+      processed.add(owner);
+      const types = schemaType(owner);
+      const concrete = types.some(t => t === 'audioobject' || t === 'videoobject');
+      const title = scalar(field(owner, 'name'));
+      const poster = list(field(owner, 'thumbnailUrl') ?? field(owner, 'thumbnail')).map(value => {
+        const image = resolve(value);
+        return (image && (field(image, 'contentUrl') || field(image, 'url'))) || (typeof value === 'string' ? value : value?.['@id']);
+      }).find(value => mediaUrl(value));
+      const fields = {title:typeof title === 'string' ? title : '', poster, duration:schemaDuration(scalar(field(owner, 'duration')))};
+      const variants = [], group = new Set([owner]);
+      for (const variant of group) {
+        if (!variant || blocked.has(variant) || ignoresMedia(variant) || (variant['@type'] && !schemaType(variant).length)) continue;
+        processed.add(variant);
+        for (const ref of encodings(variant)) {
+          if (group.size >= 256) break;
+          const linked = resolve(ref);
+          if (linked) group.add(linked);
+        }
+        const format = scalar(field(variant, 'encodingFormat') ?? field(owner, 'encodingFormat'));
+        if (nonMediaType(format)) continue;
+        const mime = schemaMime(format, types.includes('audioobject') || schemaType(variant).includes('audioobject'));
+        const width = dimension(scalar(field(variant, 'width') ?? field(owner, 'width')));
+        const height = dimension(scalar(field(variant, 'height') ?? field(owner, 'height')));
+        for (const entry of list(field(variant, 'contentUrl'))) {
+          const src = scalar(entry) ?? entry?.['@id'];
+          const url = mediaUrl(src);
+          if (concrete && url && !mediaHint(url, mime)) add(changes, url, {...fields, mime, width, height}, 2);
+          else variants.push({src, mime, width, height});
+        }
+      }
+      addSources(changes, variants, fields, concrete ? 2 : 1);
     }
   }
 
@@ -250,33 +319,77 @@
   }
 
   function inspectConfig(raw, changes, sourceArray = false) {
-    if (!raw || raw.length > 2 * 1024 * 1024 || (!sourceArray && !/"(?:sources|playlist|file)"\s*:/.test(raw))) return;
+    if (!raw || raw.length > 2 * 1024 * 1024) return;
+    if (!sourceArray && !/"(?:sources?|playlist|file|hls|dash|progressive)"\s*:/.test(raw) &&
+      !(/"(?:src|url|manifestUrl|manifestUri)"\s*:/.test(raw) && /"(?:type|mimeType|manifestMimeType)"\s*:/.test(raw))) return;
     let data;
     try { data = JSON.parse(raw); } catch { return; }
-    const pending = [sourceArray && Array.isArray(data) ? {sources:data} : data];
-    while (pending.length) {
-      const row = pending.pop();
-      if (!row || typeof row !== 'object' || row.drm || row.keySystems || row.is_drm_protected) continue;
-      const sources = Array.isArray(row.sources) ? row.sources : typeof row.file === 'string' ? [row] : [];
-      if (sources.length) {
-        const variants = [];
-        for (const entry of sources) {
-          const s = typeof entry === 'string' ? {src:entry} : entry;
-          if (!s || s.drm || s.keySystems || s.licenseUrl) continue;
-          const src = s.file || s.src || s.url;
-          const height = Number(s.height) || Number(/^(\d{2,5})p?$/i.exec(s.label || s.size || '')?.[1]) || undefined;
-          variants.push({src, mime:schemaMime(s.type || s.mimeType, false), width:Number(s.width) || undefined, height});
-        }
-        addSources(changes, variants, {title:typeof row.title === 'string' ? row.title : '', poster:row.poster || row.image}, 2);
+    const pending = [{row:sourceArray && Array.isArray(data) ? {sources:data} : data, playerContext:true}];
+    let remaining = 5000;
+    while (pending.length && remaining-- > 0) {
+      const {row, playerContext, inherited} = pending.pop();
+      if (!row || typeof row !== 'object' || ignoresMedia(row)) continue;
+      if (Array.isArray(row)) {
+        for (const item of row.slice(0, remaining)) pending.push({row:item, playerContext});
+        continue;
       }
+      const nested = row.source && typeof row.source === 'object' && !Array.isArray(row.source) ? row.source : null;
+      const title = row.title || nested?.title || inherited?.title;
+      const fields = {title:typeof title === 'string' ? title : '', poster:row.poster || row.image || nested?.poster || inherited?.poster};
+      const variants = [];
+      function leaf(value, manifestMime) {
+        const item = typeof value === 'string' ? {src:value} : value;
+        if (!item || typeof item !== 'object' || ignoresMedia(item)) return;
+        const src = item.file || item.src || item.url || item.manifestUrl || item.manifestUri;
+        const type = item.type || item.mimeType || item.manifestMimeType;
+        if (typeof src !== 'string' || nonMediaType(type)) return;
+        // Named settings such as {hls:"enabled"} are not declarative source addresses.
+        if (manifestMime && (!/[/.?]/.test(src) || /\.(?:html?|json|js)(?:[?#]|$)/i.test(src))) return;
+        const height = Number(item.height) || Number(/^(\d{2,5})p?$/i.exec(item.label || item.size || '')?.[1]) || undefined;
+        variants.push({src, mime:manifestMime || schemaMime(type, false), width:Number(item.width) || undefined, height});
+      }
+      function sourceConfig(config, named, leafContext) {
+        if (!config || ignoresMedia(config)) return;
+        if (typeof config === 'string') { leaf(config); return; }
+        const type = schemaMime(config.type || config.mimeType || config.manifestMimeType, false);
+        if (config.file || leafContext || (named && /^(?:video\/|audio\/|application\/(?:dash\+xml|(?:x-|vnd\.apple\.)?mpegurl))/i.test(type))) leaf(config);
+        if (!named) return;
+        leaf(config.hls, 'application/vnd.apple.mpegurl');
+        leaf(config.dash, 'application/dash+xml');
+        if (Array.isArray(config.progressive)) for (const file of config.progressive.slice(0,256)) leaf(file);
+      }
+      sourceConfig(row, playerContext, false);
+      // Only entries in the same source declaration are alternate encodings. Playlist entries are separate owners.
+      for (const declared of [row.source, row.sources]) {
+        if (!declared) continue;
+        for (const entry of Array.isArray(declared) ? declared.slice(0,256) : [declared]) {
+          if (typeof entry === 'string') leaf({src:entry, type:row.type || row.mimeType});
+          else sourceConfig(entry, true, true);
+          if (Array.isArray(entry?.sources) && !ignoresMedia(entry)) {
+            for (const nestedSource of entry.sources.slice(0,256)) sourceConfig(nestedSource, true, true);
+          }
+          if (entry && !ignoresMedia(entry) && entry.playlist && typeof entry.playlist === 'object') {
+            pending.push({row:entry.playlist, playerContext:true});
+          }
+        }
+      }
+      if (variants.length) addSources(changes, variants, fields, 2);
       for (const [key, value] of Object.entries(row)) {
-        if (!value || typeof value !== 'object' || /^(?:sources|advertising|ads|tracks|thumbnails|recommendations|related)$/i.test(key)) continue;
-        pending.push(value);
+        if (!value || typeof value !== 'object' || skipConfigKey.test(key) || /^(?:sources?|hls|dash|progressive)$/i.test(key)) continue;
+        const playlist = key === 'playlist' || (playerContext && key === 'items');
+        const player = /^(?:player|playerConfig|sourceConfig|media|playback|video|audio)$/i.test(key) || (playerContext && key === 'config');
+        pending.push({row:value, playerContext:playlist || player, inherited:player ? fields : undefined});
       }
     }
   }
 
   function inspect(element, changes, budget) {
+    const playerRoot = element.id && element.matches(libraryPlayer) ? element :
+      ['video','audio','source'].includes(element.localName) && element.closest?.(libraryPlayer);
+    if (playerRoot?.id) {
+      changes.libraryPlayers ||= new Set();
+      changes.libraryPlayers.add(playerRoot.id);
+    }
     if (instagram && (element.localName === 'video' || (element.localName === 'a' && /\/(?:p|reels?|tv)\//.test(element.href)))) instagramDirty = true;
     const setup = element.getAttribute('data-setup');
     if (setup) inspectConfig(setup, changes);
@@ -384,10 +497,26 @@
       scanTree(root, changes, budget);
     }
     roots.clear();
+    if (changes.libraryPlayers?.size) {
+      const sourcePage = location.href;
+      const ids = [...changes.libraryPlayers];
+      try {
+        for (let start = 0; start < ids.length; start += 32) {
+          const response = await api.runtime.sendMessage({type:'PUBLISHED_PLAYER_SOURCES', ids:ids.slice(start,start+32)});
+          if (location.href !== sourcePage) break;
+          if (!Array.isArray(response?.data)) continue;
+          for (const {sources, title, poster, captions} of response.data) {
+            addSources(changes, sources, {title, poster, captions}, 3, true);
+          }
+        }
+      } catch { /* The frame can navigate while the player is initializing. */ }
+    }
     // The worker displays the newest entries first, so actual players should arrive last.
     const items = Array.from(changes.values()).sort((a, b) => Number(a.player) - Number(b.player)).map(entry => entry.item);
     const readPornhub = pornhubDirty;
     pornhubDirty = false;
+    const readVimeo = vimeoDirty;
+    vimeoDirty = false;
     const readEporner = epornerDirty && /^\/(?:video-|embed\/|hd-porn\/)/.test(location.pathname);
     epornerDirty = false;
     try {
@@ -420,6 +549,10 @@
         await api.runtime.sendMessage(message);
       }
       if (instagramMessage) await api.runtime.sendMessage(instagramMessage);
+      if (readVimeo) {
+        const response = await api.runtime.sendMessage({type:'VIMEO_MEDIA'});
+        if (reportSources) for (const url of response?.data || []) changes.observed.add(url);
+      }
       if (readEporner) {
         const links = [...document.querySelectorAll('a[href*="/dload/"]')].map(a=>a.href);
         const meta = name => document.querySelector('meta[property="'+name+'"]')?.content;
@@ -455,6 +588,7 @@
     checkPage();
     seen.clear();
     instagramDirty = instagram;
+    vimeoDirty = vimeo;
     epornerDirty = eporner;
     pornhubDirty = pornhub;
     instagramLookup = instagram;
@@ -520,6 +654,7 @@
       if (target.localName !== 'video' && target.localName !== 'audio') return;
       if (instagram) { instagramDirty = true; if (type === 'play') instagramLookup = true; }
       if (pornhub && (type === 'loadedmetadata' || type === 'play')) pornhubDirty = true;
+      if (vimeo && (type === 'loadedmetadata' || type === 'play')) vimeoDirty = true;
       enqueue(target);
     };
     for (const type of events) tree.addEventListener(type, onMedia, true);
@@ -538,6 +673,7 @@
     resourceSince = performance.now();
     sawFragments = false;
     lastFacts = null;
+    vimeoDirty = vimeo;
     instagramDirty = instagram;
     epornerDirty = eporner;
     pornhubDirty = pornhub;

@@ -320,8 +320,8 @@ test("detected sources, selection and pasted batches keep all entries and associ
   ]},sender);
   chrome.scripting = {async executeScript(request) {
     assert.deepEqual(request.target, {tabId:page.id,documentIds:[watchDoc]});
-    assert.deepEqual(request.args,[watchId]);
-    return [{result:[{url:"https://rr1.googlevideo.com/videoplayback?itag=18&id=o-public",mime:"video/mp4",title:"Badminton",height:360}]}];
+    assert.deepEqual(request.args,[watchId,null,true]);
+    return [{result:{items:[{url:"https://rr1.googlevideo.com/videoplayback?itag=18&id=o-public",mime:"video/mp4",title:"Badminton",height:360}],adaptive:null}}];
   }};
   await send({type:"YOUTUBE_MEDIA"},sender);
   const youtube = await send({type:"LIST"});

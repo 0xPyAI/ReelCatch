@@ -2,6 +2,14 @@
 
 Comparison checked on November 29, 2026 against the current Premium page, the publisher’s help center, the Chrome Web Store listing, and the installed Brave extension version 10.7.9.2.
 
+## How the extensions find media
+
+On December 1, 2026, REA static analysis of the published Video DownloadHelper 10.7.9.2 Firefox package identified a background response listener that reads media headers, a Vimeo-specific reader for the embedded player's configuration, and a bundled media worker. The analysis covered the manifest and four JavaScript entry points. In a separate Firefox profile, the reference extension displayed the public Vimeo demo as a 720p HLS download. REA evidence ID `ev_fd1761651c1f96e2541996b41fcb607f45c62f897469be6a27a91bdf66ee50ee`. [https://addons.mozilla.org/en-US/firefox/addon/video-downloadhelper/versions/](https://addons.mozilla.org/en-US/firefox/addon/video-downloadhelper/versions/) · [https://player.vimeo.com/video/76979871](https://player.vimeo.com/video/76979871)
+
+ReelCatch 2.4.6 combines response headers, player-declared sources and manifest contents. On Vimeo it reads the current clip's published playlists, direct files and caption tracks. For JW Player and Video.js it asks the active player for its source list. On Brightcove's public “yachats” example, that list exposed HLS, DASH and a 720p MP4. [https://players.brightcove.net/1507807800001/default_default/index.html?videoId=6071787405001](https://players.brightcove.net/1507807800001/default_default/index.html?videoId=6071787405001)
+
+Other players can supply the same information through declarative JSON or Schema.org metadata. Individual pages can offer different files, codecs or protection, so coverage is verified per stream. [https://schema.org/encoding](https://schema.org/encoding) · [https://cdn.bitmovin.com/player/web/8/docs/interfaces/Core.SourceConfig.html](https://cdn.bitmovin.com/player/web/8/docs/interfaces/Core.SourceConfig.html)
+
 ## What the paid plan adds
 
 | Video DownloadHelper | ReelCatch 2.2 |

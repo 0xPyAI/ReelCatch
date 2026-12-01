@@ -24,9 +24,9 @@ The film frames in these screenshots are licensed under Creative Commons Attribu
 
 ## Install or update
 
-**Download ReelCatch 2.4.5** and extract the whole ZIP into a folder you plan to keep. It contains the Chromium extension, Firefox add-on and YouTube resolver. [https://github.com/0xPyAI/ReelCatch/releases/download/v2.4.5/reelcatch-2.4.5.zip](https://github.com/0xPyAI/ReelCatch/releases/download/v2.4.5/reelcatch-2.4.5.zip)
+**Download ReelCatch 2.4.6** and extract the whole ZIP into a folder you plan to keep. It contains the Chromium extension, Firefox add-on and YouTube resolver. [https://github.com/0xPyAI/ReelCatch/releases/download/v2.4.6/reelcatch-2.4.6.zip](https://github.com/0xPyAI/ReelCatch/releases/download/v2.4.6/reelcatch-2.4.6.zip)
 
-Run setup once for your desktop account, then load ReelCatch in your browser. Both browsers use the same setup. It automatically installs yt-dlp from its official release and verifies the SHA-256 checksum. Setup needs internet access.
+Load ReelCatch in your browser to save media files and supported HLS and DASH streams. For additional YouTube qualities, run the included setup once for your desktop account. Both browsers share the resolver. Setup needs internet access to install yt-dlp from its official release and verify its SHA-256 checksum.
 
 - **Windows x64** — Double-click `Setup.cmd` in the extracted folder.
 - **macOS or Linux** — With Python 3.11 or newer installed, open a terminal in the extracted folder and run `sh Setup.sh`.
@@ -47,7 +47,7 @@ Run setup once for your desktop account, then load ReelCatch in your browser. Bo
 
 ## YouTube downloads
 
-The bundled resolver uses yt-dlp to find the downloadable streams when the watch page only shows a low-resolution file. Browsers require a one-time desktop registration to use the resolver. Running setup again also updates yt-dlp. [https://github.com/yt-dlp/yt-dlp](https://github.com/yt-dlp/yt-dlp)
+ReelCatch reads the current player's published manifests. When the player supplies complete adaptive video and audio URLs directly, ReelCatch can pair those tracks in the browser. The bundled desktop resolver uses yt-dlp to find additional downloadable streams, including on watch pages that expose only a low-resolution file. Running setup again updates yt-dlp. [https://github.com/yt-dlp/yt-dlp](https://github.com/yt-dlp/yt-dlp)
 
 Open the watch page, click **Scan again**, choose a quality beside **Download**, and click **Download**. The dropdown lists the resolutions the source supplies. **More download options** includes the available audio languages. ReelCatch downloads the selected video and soundtrack and combines them in the browser. You can leave the player paused.
 
@@ -77,6 +77,10 @@ Subfolders are relative to the browser’s Downloads directory. A filename templ
 
 ## Compatibility and local data
 
+On Windows, ReelCatch 2.4.6 saved test files with H.264 video and AAC audio from extensionless URLs, HLS and DASH in Chromium and Firefox. Brightcove’s public “yachats” player showed one card with HLS up to 1080p, DASH and a direct 720p MP4. Its 270p HLS download decoded with picture and sound for 60 seconds. [https://players.brightcove.net/1507807800001/default_default/index.html?videoId=6071787405001](https://players.brightcove.net/1507807800001/default_default/index.html?videoId=6071787405001)
+
+On Vimeo, ReelCatch found three direct MP4 sizes for “Big Buck Bunny.” Vimeo’s player demo listed 270p, 360p, 540p, 720p and English audio on one card. Selecting its 270p HLS stream displayed the DRM protection message. [https://player.vimeo.com/video/1084537](https://player.vimeo.com/video/1084537) · [https://player.vimeo.com/video/76979871](https://player.vimeo.com/video/76979871)
+
 ReelCatch 2.4.5 was tested from the combined ZIP. On Windows, Chromium and Firefox each showed one card with eight YouTube resolutions from 144p to 2160p, plus audio. Both accepted the 2160p selection. Ubuntu setup also registered the resolver for both browser families and returned downloadable streams for the same video. [https://www.youtube.com/watch?v=8peJK-8BSQA](https://www.youtube.com/watch?v=8peJK-8BSQA)
 
 With ReelCatch 2.4.4, Brave and Firefox recovered a failed Eporner download from its original error after the source tab was closed. Brave completed the 720p download, and the saved MP4 contained 1280 × 720 H.264 video and AAC audio.
@@ -100,6 +104,8 @@ ReelCatch 2.3.0 was tested on Windows with Brave 1.100, Chrome 158, Edge 158 and
 - On Eporner watch pages, ReelCatch checks the site's download links, groups MP4 files by resolution and labels AV1 encodings. Qualities that lead to the site's sign-in page are labelled in the menu. **Retry** also repairs older downloads that used an Eporner placeholder URL.
 - On Pornhub watch pages, ReelCatch shows one card for the current video, with the available MP4 and streaming qualities beside **Download**. Keep the video tab open until the download finishes. ReelCatch also detects the player in embedded videos.
 - **Scan again** checks each accessible frame, including inline frames, open web components, lazy media attributes, player playlists, and earlier media requests. Encodings declared together in one player's source list share a card and a quality menu.
+- Vimeo embeds can list their published playlists, progressive files and captions before playback. Alternate CDN addresses for the same clip share a card. ReelCatch also reads the current sources from JW Player and Video.js, recognizes HLS, DASH and progressive URLs declared together in player JSON, and follows local Schema.org references to a video's encodings.
+- For extensionless requests, ReelCatch checks media response headers and filename or MIME hints. When a player fetches an untyped playlist from a manifest-like URL, ReelCatch reads a small anonymous sample to confirm HLS or DASH. Nested playlist entries stay with their parent video when the relationships are unambiguous.
 - When a playing HTTP video or audio file has no recognizable filename or media type, ReelCatch can identify its format from the first 512 bytes using an anonymous range request. Players that use temporary blob URLs need an underlying media file or supported playlist.
 - The thumbnail can come from a video poster, the image attached to a media link, publisher-supplied metadata, or a frame from the matching video. When artwork is missing, visible video tiles can briefly read the source to draw a still. Generated frames stay in the open panel. Direct, HLS and DASH previews depend on browser codec support and source availability.
 - HLS supports finished MPEG-TS and fragmented MP4 playlists, separate audio renditions, byte ranges, and standard AES-128 identity keys delivered by the source. Live recording needs complete segments. DASH supports static, single-period MP4 representations, including separate video and audio.

@@ -47,22 +47,53 @@ export function youtubeMediaSource(value) {
 }
 
 // Executed in the watch page. Read complete media URLs that its current player already publishes.
-export function publishedYoutubeMedia(expectedId, supplied) {
+export function publishedYoutubeMedia(expectedId, supplied, includeAdaptive = false) {
   const player = supplied ? null : document.querySelector("#movie_player");
   const response = supplied || player?.getPlayerResponse?.() || window.ytInitialPlayerResponse;
   const video = response?.videoDetails, data = response?.streamingData;
-  if (!video || video.videoId !== expectedId || !data || response.playabilityStatus?.status !== "OK" || player?.classList.contains("ad-showing")) return [];
+  if (!video || video.videoId !== expectedId || !data || response.playabilityStatus?.status !== "OK" || player?.classList.contains("ad-showing")) {
+    return includeAdaptive ? {items:[],adaptive:null} : [];
+  }
+  if (includeAdaptive && (data.drmFamilies?.length || data.licenseInfos?.length || data.drm || data.contentProtection ||
+      player?.classList.contains("ad-interrupting") || player?.querySelector?.("video")?.mediaKeys)) return {items:[],adaptive:null};
+  const title = includeAdaptive ? (typeof video.title === "string" ? video.title.slice(0,240) : "") : video.title;
+  const thumbnail = video.thumbnail?.thumbnails?.at(-1)?.url;
+  const poster = !includeAdaptive || (typeof thumbnail === "string" && thumbnail.length <= 16384) ? thumbnail : undefined;
   const items = [];
+  let itemUrlChars = 0;
   function add(url, mime, fields = {}) {
     if (typeof url !== "string" || !/^https:\/\/(?:[\w-]+\.)*googlevideo\.com\//i.test(url)) return;
-    items.push({url, mime, title:video.title, duration:Number(video.lengthSeconds),
-      poster:video.thumbnail?.thumbnails?.at(-1)?.url, ...fields});
+    if (includeAdaptive && (url.length > 16384 || items.length >= 256 || itemUrlChars + url.length > 500000 ||
+        typeof mime !== "string" || mime.length > 160)) return;
+    itemUrlChars += url.length;
+    items.push({url, mime, title, duration:Number(video.lengthSeconds), poster, ...fields});
   }
   add(data.hlsManifestUrl, "application/vnd.apple.mpegurl");
   add(data.dashManifestUrl, "application/dash+xml");
-  for (const f of [...(data.formats || []), ...(data.adaptiveFormats || []).filter(f => f.mimeType?.startsWith("audio/"))]) {
-    if (f.drmFamilies?.length || f.licenseInfos?.length) continue;
-    add(f.url, f.mimeType, {width:f.width, height:f.height, bitrate:f.bitrate, language:f.audioTrack?.id?.split(".")[0]});
+  function rows(list) { return Array.isArray(list) ? (includeAdaptive ? list.slice(0,192) : list) : []; }
+  const formats = rows(data.formats), adaptiveFormats = rows(data.adaptiveFormats);
+  for (const f of [...formats, ...adaptiveFormats.filter(f => typeof f?.mimeType === "string" && f.mimeType.startsWith("audio/"))]) {
+    if (!f || f.drmFamilies?.length || f.licenseInfos?.length || (includeAdaptive && (f.cipher || f.signatureCipher || f.drm || f.contentProtection))) continue;
+    const lang = f.audioTrack?.id;
+    add(f.url, f.mimeType, {width:f.width, height:f.height, bitrate:f.bitrate, language:typeof lang === "string" ? lang.split(".")[0] : undefined});
   }
-  return items;
+  if (!includeAdaptive) return items;
+  if (video.isLiveContent || response.microformat?.playerMicroformatRenderer?.liveBroadcastDetails?.isLiveNow) return {items,adaptive:null};
+  // This function runs in the page's MAIN world. Return only bounded, already-published track fields.
+  // URL, codec and quality validation and MPD construction take place in the extension.
+  const tracks = [];
+  let urlBytes = 0;
+  for (const f of adaptiveFormats) {
+    if (!f || f.cipher || f.signatureCipher || f.drmFamilies?.length || f.licenseInfos?.length || f.drm || f.contentProtection ||
+        typeof f.url !== "string" || f.url.length > 16384 || !/^https:\/\/(?:[\w-]+\.)*googlevideo\.com\//i.test(f.url) ||
+        typeof f.mimeType !== "string" || f.mimeType.length > 160) continue;
+    if (urlBytes + f.url.length > 500000) break;
+    urlBytes += f.url.length;
+    const audio = f.audioTrack;
+    tracks.push({url:f.url, itag:Number(f.itag), mime:f.mimeType, width:Number(f.width), height:Number(f.height),
+      fps:Number(f.fps), bitrate:Number(f.bitrate || f.averageBitrate), size:Number(f.contentLength),
+      duration:Number(f.approxDurationMs) / 1000, language:typeof audio?.id === "string" ? audio.id.split(".")[0].slice(0,48) : "",
+      label:typeof audio?.displayName === "string" ? audio.displayName.slice(0,100) : "", defaultAudio:audio?.audioIsDefault === true});
+  }
+  return {items, adaptive:{id:video.videoId, title:typeof title === "string" ? title : "", poster, duration:Number(video.lengthSeconds), tracks}};
 }

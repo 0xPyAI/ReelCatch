@@ -10,6 +10,93 @@ import {identifyPlayingMedia} from "../extension/player-format.js";
 
 const site = "https://player.example";
 
+async function scanDeclarations(declarations) {
+  const messages = [];
+  const scanner = await readFile(new URL("../extension/scan.js",import.meta.url), "utf8");
+  const nodes = declarations.map(({type, value, attribute}) => ({
+    localName:attribute ? "div" : "script", type, textContent:attribute ? "" : JSON.stringify(value),
+    getAttribute:name => attribute && name === attribute ? JSON.stringify(value) : null, matches:() => false,
+  }));
+  const document = {baseURI:site + "/gallery/episode", title:"Gallery", isConnected:true, readyState:"complete",
+    addEventListener() {}, querySelector:() => null,
+    querySelectorAll:s => s === "*" || s.includes('script[type="application/json"') ? nodes : []};
+  const context = {document, location:new URL(document.baseURI), URL, Node:{ELEMENT_NODE:1}, customElements:null,
+    window:{addEventListener() {}}, MutationObserver:class {observe() {}}, performance:{getEntriesByType:() => []},
+    setTimeout:() => 1, clearTimeout() {}, chrome:{runtime:{sendMessage:async m => messages.push(m), onMessage:{addListener() {}}}}};
+  runInNewContext(scanner, context);
+  await runInNewContext('globalThis[Symbol.for("reelcatch.mediaScanner")]()', context);
+  return JSON.parse(JSON.stringify(messages.flatMap(message => message.items || [])));
+}
+
+test("typed player manifests group the sources of each declared clip before playback", async () => {
+  const items = await scanDeclarations([
+    {type:"application/json", value:{props:{player:{playlist:[
+      {title:"First clip", source:{poster:"../first.jpg", hls:"../hls/master", dash:{url:"/dash/manifest"},
+        progressive:[{url:"/movie/file",type:"video/mp4",label:"720p"},{url:"/movie/low.webm",height:360}]}},
+      {title:"Second clip", sources:{hls:{manifestUri:"./second/live"}, progressive:[{url:"/second.mp4",type:"video/mp4"}]}},
+    ]}}}},
+    {attribute:"data-setup",value:{playerConfig:{source:{src:"/third-download",type:"video/mp4"},title:"Third"}}},
+    {attribute:"data-sources",value:[{src:"/audio",type:"audio/mpeg"}]},
+    {type:"application/json",value:{source:{playlist:[{file:"/fourth.mp4"}]}}},
+    {type:"application/json",value:{manifestUrl:"/declared/dash", manifestMimeType:"application/dash+xml"}},
+  ]);
+  const first = items.find(row => row.url === site + "/hls/master"), second = items.find(row => row.url === site + "/gallery/second/live");
+  assert.equal(first.title,"First clip");
+  assert.equal(first.poster,site + "/first.jpg");
+  assert.deepEqual(first.alternatives.map(s => [s.url,s.mime,s.height]), [
+    [site+"/hls/master","application/vnd.apple.mpegurl",undefined], [site+"/dash/manifest","application/dash+xml",undefined],
+    [site+"/movie/file","video/mp4",720], [site+"/movie/low.webm","",360],
+  ]);
+  assert.deepEqual(second.alternatives.map(s => s.url), [site+"/gallery/second/live",site+"/second.mp4"]);
+  assert.equal(second.title,"Second clip");
+  assert.equal(second.poster,undefined);
+  assert.equal(items.find(row => row.url === site+"/third-download").title,"Third");
+  assert.equal(items.find(row => row.url === site+"/audio").mime,"audio/mpeg");
+  assert.equal(items.find(row => row.url === site+"/declared/dash").mime,"application/dash+xml");
+  assert.ok(items.some(row => row.url === site+"/fourth.mp4"));
+});
+
+test("unrelated JSON, blocked configurations, page URLs, and non-media source types are ignored", async () => {
+  const items = await scanDeclarations([{type:"application/json",value:{player:{playlist:[
+    {source:{hls:"enabled",dash:"/viewer.html",progressive:[{url:"/thumbnail.mp4",type:"image/jpeg"},{url:"/player.mp4",type:"text/html"}]}},
+    {drm:{widevine:{}},source:{dash:"/locked/root",progressive:[{url:"/locked.mp4"}]}},
+    {source:{hls:{url:"/guarded/clip",licenseUrl:"/license"}}},
+    {source:{hls:"blob:https://example.test/opaque",dash:"https://user:password@cdn.example/manifest.mpd"}},
+    {source:{file:"/ok.mp4",advertising:{file:"/ad.mp4"}}},
+  ]}, analytics:{source:{dash:"/metric/thing"}}, recommendations:[{file:"/rec.mp4"}],
+  unknown:{hls:"/unrelated/hls",manifestUrl:"/unrelated/dash",type:"application/dash+xml"},
+  adBreaks:[{sources:[{file:"/second-ad.mp4"}]}]}}]);
+  assert.deepEqual(items.map(item => item.url), [site+"/ok.mp4"]);
+});
+
+test("schema encodings resolve only local graph definitions and keep media owners separate", async () => {
+  const page = site+"/gallery/episode";
+  const items = await scanDeclarations([{type:"application/ld+json",value:{"@context":"https://schema.org","@graph":[
+    {"@id":"#a","@type":"VideoObject",name:"Episode A",duration:"PT1M15S",thumbnail:{"@id":"#cover"},
+      encoding:{"@list":[{"@id":"#lo"},{"@id":page+"#master"},{"@id":"#missing"}]},
+      associatedMedia:{"@type":"MediaObject",contentUrl:{"@id":"/a/hd.mp4"},encodingFormat:"video/mp4",height:{value:720}}},
+    {"@id":"#lo","@type":"https://schema.org/VideoObject","schema:contentUrl":"/a/low.mp4",height:360,name:"Transcode 1"},
+    {"@id":"#master","@type":"MediaObject","https://schema.org/contentUrl":{"@value":"/a/hls"},"schema:encodingFormat":"hls"},
+    {"@id":"#cover","@type":"ImageObject",contentUrl:"/cover.jpg"},
+    {"@type":"Article",name:"Article title",associatedMedia:[
+      {"@type":"VideoObject", name:"Episode B",contentUrl:"../b.mp4",embedUrl:"/embed/1",url:"/watch/1"},
+      {"@type":"AudioObject", name:"Podcast",contentUrl:"/podcast.mp3"}]},
+    {"@type":"MediaObject",name:"Standalone lecture",contentUrl:"/lecture",encodingFormat:"audio/mpeg"},
+    {"@type":"MediaObject",contentUrl:"/paper.pdf",encodingFormat:"application/pdf"},
+    {"@type":"VideoObject",encoding:{"@id":"https://another.example/external-definition"},embedUrl:"/watch.mp4"},
+    {"@type":"VideoObject",name:"Restricted",drm:{},encoding:{"@id":"#protected-encoding"}},
+    {"@id":"#protected-encoding","@type":"MediaObject",contentUrl:"/protected.mp4",encodingFormat:"video/mp4"},
+  ]}}]);
+  assert.deepEqual(items.map(s => s.url).sort(), ["/a/hd.mp4","/a/hls","/a/low.mp4","/b.mp4","/lecture","/podcast.mp3"].map(path => site+path).sort());
+  const master = items.find(s => s.url === site+"/a/hls");
+  assert.equal(master.title,"Episode A"); assert.equal(master.duration,75); assert.equal(master.poster, site+"/cover.jpg");
+  assert.deepEqual(master.alternatives.map(v => [v.url,v.height]), [
+    [site+"/a/low.mp4",360],[site+"/a/hls",undefined],[site+"/a/hd.mp4",720]]);
+  assert.equal(items.find(s => s.url === site+"/b.mp4").alternatives,undefined);
+  assert.equal(items.find(s => s.url === site+"/a/low.mp4").title,"Episode A");
+  assert.equal(items.find(s => s.url === site+"/lecture").mime,"audio/mpeg");
+});
+
 test("a player playlist in an open shadow root is readable with Chromium's isolated null registry", async () => {
   const messages = [];
   const script = {localName:"script", type:"application/json", getAttribute:() => null, matches:() => false,

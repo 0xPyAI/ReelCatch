@@ -203,7 +203,8 @@ function choices(playlist) {
     if (width > 0 && height > 0) labels.push(`${width} × ${height}`);
     const fps = Number(fields.get("FRAME-RATE"));
     if (fps > 0) labels.push(fps + " fps");
-    const codec = fields.get("CODECS")?.split(/[.,]/)[0];
+    const codecs = (fields.get("CODECS") || "").split(",").map(value => value.trim().split(".")[0]);
+    const codec = codecs.find(value => /^(?:avc[13]|hev1|hvc1|dvhe|dvh1|av01|vp09|vp9|vp8|mp4v|theora)$/i.test(value)) || codecs[0];
     if (codec) labels.push(codec);
     if (bitrate >= 1e6) labels.push(`${Number((bitrate / 1e6).toFixed(2))} Mbps`);
     else if (bitrate > 0) labels.push(`${Math.round(bitrate / 1000)} kbps`);

@@ -178,7 +178,7 @@ function renderMedia() {
   $("eporner-notice").textContent = pageState.epornerNotice || "";
   const resolver = pageState.youtubeResolution;
   const showResolver = resolver && resolver.videoId === youtubeVideoId(tab?.url) && resolver.phase !== "ready" &&
-    (resolver.phase !== "missing" || !list.some(item => item.youtubeId === resolver.videoId && item.hasMaster));
+    (resolver.phase === "loading" || !list.some(item => item.youtubeId === resolver.videoId && item.hasMaster));
   $("youtube-formats").hidden = !showResolver;
   if (showResolver) {
     $("youtube-format-status").textContent = resolver.phase === "loading" ? "Finding downloadable YouTube qualities…" :

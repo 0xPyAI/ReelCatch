@@ -1,7 +1,8 @@
 ReelCatch for Chromium and Firefox
 
-Extract the whole ZIP to a folder you plan to keep. Both browsers share one
-YouTube setup. You can use the same folder for future versions.
+Extract the whole ZIP to a folder you plan to keep. Load the extension in your
+browser to save media files and supported streams. For additional YouTube
+qualities, both browsers share the following one-time setup.
 
 Windows x64: double-click Setup.cmd. macOS or Linux: open a terminal in the
 extracted folder and run "sh Setup.sh" with Python 3.11 or newer installed.

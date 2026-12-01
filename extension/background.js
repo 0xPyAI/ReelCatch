@@ -13,12 +13,15 @@ import {recordWatchTab} from "./watch-recording.js";
 import { mediaRequest, sessionFor } from "./media-request.js";
 import { availableQualities, downloadSource, mediaCatalog, signedResource, xMediaSource } from "./catalog.js";
 import {publishedYoutubeMedia, youtubeMediaSource, youtubeVideoId} from "./youtube.js";
-import {youtubeDownloadResolver} from "./youtube-downloads.js";
+import {publishedVimeoMedia, vimeoPlayerId} from "./vimeo.js";
+import {publishedPlayerSources} from "./published-players.js";
+import {publishedYoutubeDashItem, youtubeDownloadResolver} from "./youtube-downloads.js";
 import {instagramPostCode, publishedInstagramMedia} from "./instagram.js";
 import {pornhubVideoKey, publishedPornhubPlayer, pornhubItem} from "./pornhub.js";
 import {runPlayerCommand} from "./player-request.js";
 import {epornerWatchId, epornerPlaceholderId, epornerLinkSet, epornerRateMessage, epornerResolver, recoverEporner} from "./eporner.js";
 import {identifyPlayingMedia} from "./player-format.js";
+import {networkManifestDetector} from "./network-manifests.js";
 
 const api = extensionApi();
 const resolveYoutube = youtubeDownloadResolver(api);
@@ -35,6 +38,15 @@ const queues = new Map();
 const upcomingMedia = new Map();
 const fragmentTabs = new Set();
 const pendingFormats = new Map();
+const networkManifests = networkManifestDetector(async (tabId, frameId) => {
+  const state = await readCatalog(tabId);
+  const facts = state.scanFrames?.[frameId];
+  if (!facts?.player || facts.protected) return;
+  const frame = await api.webNavigation.getFrame({tabId, frameId}).catch(() => null);
+  if (frame && mediaUrl(frame.url) && (!frame.documentLifecycle || frame.documentLifecycle === "active")) {
+    return {url:frame.url, documentId:frame.documentId, since:state.since || 0};
+  }
+}, identifyPlayingMedia, record);
 let creatingDocument;
 
 function inOrder(key, operation, signal) {
@@ -106,9 +118,13 @@ function addCandidate(state, data, frame) {
   const url = mediaUrl(data.url);
   if (!url) return false;
   let current = data.instagramId && state.items.find(item => item.instagramId === data.instagramId);
-  const playerId = data.pornhubId || data.epornerId;
-  if (playerId) current = state.items.find(item => (data.pornhubId ? item.pornhubId : item.epornerId) === playerId && item.frame === frame);
-  if (data.youtubeResolved) current = state.items.find(i => i.youtubeResolved && i.youtubeId === data.youtubeId);
+  const playerKey = ["pornhubId", "epornerId", "vimeoId"].find(key => data[key]);
+  const playerId = playerKey && data[playerKey];
+  if (playerId) current = state.items.find(item => item[playerKey] === playerId && item.frame === frame);
+  if (data.youtubeResolved) {
+    current = state.items.find(i => i.youtubeResolved && i.youtubeId === data.youtubeId);
+    if (data.youtubePageTracks && current && !current.youtubePageTracks) return false;
+  }
   current ||= state.items.find(item => item.url === url && (!data.instagramId || !item.instagramId));
   if (!current) {
     const identity = signedResource(url);
@@ -119,8 +135,13 @@ function addCandidate(state, data, frame) {
   const item = current || {id: data.instagramId || crypto.randomUUID(), url, ...format};
   let dirty = !current;
   const previousSources = item.declaredSources;
+  const previousAliases = item.sourceAliases;
   if (data.youtubeResolved) {
     if (!item.youtubeResolved) { item.youtubeResolved = true; dirty = true; }
+    if (Boolean(data.youtubePageTracks) !== Boolean(item.youtubePageTracks)) {
+      if (data.youtubePageTracks) item.youtubePageTracks = true; else delete item.youtubePageTracks;
+      dirty = true;
+    }
     if (item.inlineDash !== data.inlineDash) { item.inlineDash = data.inlineDash; dirty = true; }
     if (data.originalLanguage !== item.originalLanguage) { item.originalLanguage = data.originalLanguage; dirty = true; }
     for (const field of ["youtubeExtra", "youtubeHeights"]) {
@@ -131,7 +152,13 @@ function addCandidate(state, data, frame) {
     if (playerId) { delete item.bytes; delete item.filename; }
     item.url = url; delete item.manifestChildren; delete item.declaredSources; dirty = true;
   }
-  if (frame && item.frame !== frame && (!(item.pornhubId || item.epornerId) || playerId)) { item.frame = frame; dirty = true; }
+  const playerItem = item.pornhubId || item.epornerId || item.vimeoId;
+  if (frame && item.frame !== frame && (!playerItem || playerId)) { item.frame = frame; dirty = true; }
+  if (data.vimeoId) {
+    if (item.vimeoId !== data.vimeoId) { item.vimeoId = data.vimeoId; dirty = true; }
+    if (JSON.stringify(data.sourceAliases) !== JSON.stringify(item.sourceAliases)) { item.sourceAliases = data.sourceAliases; dirty = true; }
+    if (format.kind !== "file" && (item.width || item.height)) { delete item.width; delete item.height; dirty = true; }
+  }
   if (data.epornerId) {
     if (item.epornerId !== data.epornerId || JSON.stringify(item.epornerLoginHeights) !== JSON.stringify(data.epornerLoginHeights)) dirty = true;
     item.epornerId = data.epornerId;
@@ -154,13 +181,14 @@ function addCandidate(state, data, frame) {
       dirty = true;
     }
   }
-  if (Array.isArray(data.alternatives) && !item.instagramId && (!(item.pornhubId || item.epornerId) || playerId)) {
+  if (Array.isArray(data.alternatives) && !item.instagramId && (!playerItem || playerId)) {
     const alternatives = declaredSources(data.alternatives, previousSources, !!playerId);
     if ((alternatives.length > 1 || playerId) && alternatives.some(s => s.url === url)) {
       if (JSON.stringify(alternatives) !== JSON.stringify(item.declaredSources)) { item.declaredSources = alternatives; dirty = true; }
       if (playerId && previousSources) {
-        const retired = new Set(previousSources.map(s => s.url));
+        const retired = new Set([...previousSources.map(s => s.url), ...(previousAliases || [])]);
         for (const s of alternatives) retired.delete(s.url);
+        for (const alias of data.sourceAliases || []) retired.delete(alias);
         state.items = state.items.filter(raw => raw === item || raw.frame !== frame || raw.declaredSources?.length || !retired.has(raw.url));
       }
     } else if (item.declaredSources) { delete item.declaredSources; dirty = true; }
@@ -201,6 +229,7 @@ function record(id, items, source, pageCaptions, facts) {
     if (source.frameId === 0 && items.some(i => i.instagramId) && instagramPostCode(source.url) !== instagramPostCode(state.pageUrl)) return;
     if (source.frameId === 0 && items.some(i => i.pornhubId && i.pornhubId !== pornhubVideoKey(state.pageUrl))) return;
     if (source.frameId === 0 && items.some(i => i.epornerId && i.epornerId !== epornerWatchId(state.pageUrl))) return;
+    if (source.frameId === 0 && items.some(i => i.vimeoId && i.vimeoId !== vimeoPlayerId(state.pageUrl))) return;
     if (source.timeStamp && state.since && source.timeStamp < state.since) return;
     if (source.frameId === 0 && source.documentId && state.documentId && source.documentId !== state.documentId) return;
     if ((source.frameId > 0 && source.documentId) || source.verifyDocument) {
@@ -208,6 +237,7 @@ function record(id, items, source, pageCaptions, facts) {
       if (frame) {
         if ((source.documentId && frame.documentId !== source.documentId) || (!source.documentId && frame.url !== source.url) ||
             (frame.documentLifecycle && frame.documentLifecycle !== "active")) return;
+        if (items.some(i => i.vimeoId && i.vimeoId !== vimeoPlayerId(frame.url))) return;
       } else {
         // Chromium can deliver a blob frame's content script while omitting the frame from webNavigation.
         if (!source.tab || !source.documentId || !embeddedDocument.test(source.url)) return;
@@ -247,6 +277,7 @@ function record(id, items, source, pageCaptions, facts) {
 async function discover(sender, items, captions, facts) {
   const tabId = sender.tab.id, source = {...sender,timeStamp:Date.now()};
   const unknown = await record(tabId, items, source, captions, facts);
+  if (facts?.player && !facts.protected) await networkManifests.check(tabId, sender.frameId || 0);
   if (!unknown?.length) return;
   await Promise.all(unknown.map(async item => {
     const key = JSON.stringify([tabId,sender.documentId || sender.frameId,item.url,item.playingType]);
@@ -264,6 +295,7 @@ async function discover(sender, items, captions, facts) {
 function navigate(details, sameDocument) {
   if (details.tabId < 0) return;
   if (details.frameId !== 0) {
+    networkManifests.clear(details.tabId, details.frameId);
     inOrder(catalogKey(details.tabId), async () => {
       const state = await readCatalog(details.tabId);
       if (state.scanFrames?.[details.frameId]) {
@@ -277,6 +309,7 @@ function navigate(details, sameDocument) {
     const url = mediaUrl(details.url);
     const previous = await readCatalog(details.tabId);
     if (sameDocument && url === previous.pageUrl) return;
+    networkManifests.clear(details.tabId);
     fragmentTabs.delete(details.tabId);
     const state = {pageUrl: url, documentId: details.documentId, since: details.timeStamp, items: []};
     // Main-frame headers arrive before commit, including on extensionless media URLs.
@@ -290,6 +323,7 @@ function navigate(details, sameDocument) {
 api.webNavigation.onCommitted.addListener(d => navigate(d, false));
 api.webNavigation.onHistoryStateUpdated.addListener(d => navigate(d, true));
 api.tabs.onRemoved.addListener(id => {
+  networkManifests.clear(id);
   fragmentTabs.delete(id);
   upcomingMedia.delete(id);
   inOrder(catalogKey(id), () => api.storage.session.remove(catalogKey(id))).catch(console.error);
@@ -312,7 +346,7 @@ api.webRequest.onHeadersReceived.addListener(details => {
       state.fragments = true;
       await storeCatalog(details.tabId, state);
     }).catch(console.error);
-  }
+  } else networkManifests.observe(details)?.catch(console.error);
 }, {urls: httpPages}, ["responseHeaders"]);
 
 async function rescan(id, reportSources = false) {
@@ -344,13 +378,20 @@ async function rescan(id, reportSources = false) {
   if (reportSources) return new Set(results.flatMap(r => r.status === "fulfilled" ? r.value : []));
 }
 
+function senderTarget({tab, documentId, frameId}) {
+  return documentId ? {tabId:tab.id, documentIds:[documentId]} : {tabId:tab.id, frameIds:[frameId ?? 0]};
+}
+
 async function readYoutube(sender) {
   const expected = youtubeVideoId(sender.url || (sender.frameId === 0 && sender.tab.url));
   if (!expected) return;
-  const target = sender.documentId ? {tabId:sender.tab.id,documentIds:[sender.documentId]} : {tabId:sender.tab.id,frameIds:[sender.frameId ?? 0]};
-  const [page] = await api.scripting.executeScript({target,world:"MAIN",func:publishedYoutubeMedia,args:[expected]});
-  const items = (page?.result || []).filter(item => youtubeMediaSource(item.url)?.asset)
+  const target = senderTarget(sender);
+  const [page] = await api.scripting.executeScript({target,world:"MAIN",func:publishedYoutubeMedia,args:[expected,null,true]});
+  const result = page?.result;
+  const items = (result?.items || []).filter(item => youtubeMediaSource(item.url)?.asset)
     .map(item => ({...item,youtubeId:expected,youtubeFrameId:sender.frameId}));
+  const tracks = publishedYoutubeDashItem(result, expected);
+  if (tracks) items.push({...tracks,youtubeFrameId:sender.frameId});
   if (items.length) await record(sender.tab.id, items, sender);
 }
 
@@ -398,9 +439,29 @@ async function readInstagram(sender, message) {
   const codes = current ? [current] : codesFor(message.permalinks);
   if (!codes.length) return;
   const lookup = message.lookup === true ? (current ? [current] : codesFor(message.videoLinks)) : [];
-  const target = sender.documentId ? {tabId:sender.tab.id, documentIds:[sender.documentId]} : {tabId:sender.tab.id, frameIds:[sender.frameId ?? 0]};
+  const target = senderTarget(sender);
   const [page] = await api.scripting.executeScript({target, func:publishedInstagramMedia, args:[codes, lookup]});
   if (page?.result?.length) await record(sender.tab.id, page.result, sender);
+}
+
+async function readVimeo(sender) {
+  const expected = vimeoPlayerId(sender.url);
+  if (!expected) return [];
+  const timeStamp = Date.now();
+  const target = senderTarget(sender);
+  const [page] = await api.scripting.executeScript({target, world:"MAIN", func:publishedVimeoMedia, args:[expected]});
+  const item = page?.result;
+  const format = item && classifyMedia(item.url, item.mime);
+  if (!format) return [];
+  await record(sender.tab.id, [{...item, ...format}], {...sender, timeStamp, verifyDocument:true});
+  return item.alternatives.map(s => s.url);
+}
+
+async function readPlayerSources(sender, ids) {
+  if (!Array.isArray(ids) || !ids.length || ids.length > 32 || ids.some(id => typeof id !== "string" || !id)) return [];
+  const target = senderTarget(sender);
+  const [page] = await api.scripting.executeScript({target, world:"MAIN", func:publishedPlayerSources, args:[ids]});
+  return page?.result || [];
 }
 
 const pendingPornhub = new Map();
@@ -410,7 +471,7 @@ function readPornhub(sender) {
   const tabId = sender.tab.id, frameId = sender.frameId ?? 0;
   const token = JSON.stringify([tabId, sender.documentId || frameId, key]);
   if (pendingPornhub.has(token)) return pendingPornhub.get(token);
-  const target = sender.documentId ? {tabId, documentIds:[sender.documentId]} : {tabId, frameIds:[frameId]};
+  const target = senderTarget(sender);
   const run = api.scripting.executeScript({target, world:"MAIN", func:publishedPornhubPlayer, args:[key]}).then(async ([page]) => {
     const item = pornhubItem(pageUrl, page?.result);
     if (!item) return [];
@@ -910,6 +971,11 @@ api.runtime.onMessage.addListener((message, sender, respond) => {
   let work;
   if (message.type === "INSTAGRAM_MEDIA" && sender.tab) {
     work = readInstagram(sender, message);
+  } else if (message.type === "VIMEO_MEDIA" && sender.tab) {
+    work = readVimeo(sender);
+  } else if (message.type === "PUBLISHED_PLAYER_SOURCES" && sender.tab &&
+      (mediaUrl(sender.url) || (sender.frameId > 0 && embeddedDocument.test(sender.url) && mediaUrl(sender.tab.url)))) {
+    work = readPlayerSources(sender, message.ids);
   } else if (message.type === "EPORNER_MEDIA" && sender.tab) {
     work = readEporner(sender, message);
   } else if (message.type === "PORNHUB_MEDIA" && sender.tab) {
