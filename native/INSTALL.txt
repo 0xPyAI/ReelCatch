@@ -1,0 +1,24 @@
+ReelCatch for Chromium and Firefox
+
+Extract the whole ZIP to a folder you plan to keep. Both browsers share one
+YouTube setup. You can use the same folder for future versions.
+
+Windows x64: double-click Setup.cmd. macOS or Linux: open a terminal in the
+extracted folder and run "sh Setup.sh" with Python 3.11 or newer installed.
+Allow internet access during setup to install the verified yt-dlp dependency.
+
+Brave, Chrome or Edge: open your extensions page, turn on Developer mode,
+choose Load unpacked, and select the chromium folder inside this package.
+
+Firefox: open about:debugging#/runtime/this-firefox, click Load Temporary
+Add-on, and choose ReelCatch-Firefox.xpi. Load it again after Firefox restarts.
+
+Open the YouTube video and click Scan again in ReelCatch. Choose a resolution
+beside Download. The available qualities depend on the video.
+
+Updating an earlier unpacked Chromium installation? Finish any active downloads,
+copy the contents of chromium into the folder your browser already loads, then
+run Setup.cmd "path to that folder" or sh Setup.sh "path to that folder".
+Click Reload on the ReelCatch extension and refresh the video page.
+
+https://github.com/0xPyAI/ReelCatch#install-or-update

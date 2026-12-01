@@ -2,11 +2,13 @@
 """Resolve downloadable YouTube renditions for the ReelCatch browser extension."""
 
 import argparse
+import base64
 import hashlib
 import json
 import os
 from pathlib import Path
 import re
+import shlex
 import shutil
 import struct
 import subprocess
@@ -100,13 +102,14 @@ def resolve(request):
     local = home / ("yt-dlp.exe" if os.name == "nt" else "yt-dlp")
     binary = str(local) if local.is_file() else shutil.which("yt-dlp")
     if not binary:
-        raise ValueError("Install yt-dlp or run the ReelCatch helper installer again.")
-    command = [binary, "--ignore-config", "--no-playlist", "--no-warnings", "--socket-timeout", "12", "--retries", "1",
+        raise ValueError("Run the setup included in the ReelCatch package.")
+    program = [sys.executable, binary] if os.name != "nt" and local.is_file() and not local.is_symlink() else [binary]
+    command = [*program, "--ignore-config", "--no-playlist", "--no-warnings", "--socket-timeout", "12", "--retries", "1",
                "--dump-single-json", "--", "https://www.youtube.com/watch?v=" + video_id]
     run = subprocess.run(command, stdin=subprocess.DEVNULL, capture_output=True, timeout=65,
                          creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     if run.returncode:
-        raise ValueError("YouTube could not supply the formats. Update the helper and try again.")
+        raise ValueError("YouTube could not supply the formats. Run ReelCatch setup to update yt-dlp, then scan again.")
     return sources(json.loads(run.stdout), video_id)
 
 
@@ -135,42 +138,86 @@ def write_json(path, value):
     Path(out.name).replace(path)
 
 
+def chromium_id(directory):
+    directory = directory.resolve(strict=True)
+    manifest = json.loads((directory / "manifest.json").read_text(encoding="utf-8"))
+    if manifest.get("short_name") != "ReelCatch":
+        raise ValueError(f"Choose the ReelCatch Chromium folder containing manifest.json: {directory}")
+    if "key" in manifest:
+        identity = base64.b64decode("".join(manifest["key"].split()), validate=True)
+    elif os.name == "nt":
+        # Chromium uppercases the drive letter and hashes the native UTF-16 path.
+        path = str(directory)
+        if path[1:2] == ":":
+            path = path[0].upper() + path[1:]
+        identity = path.encode("utf-16-le")
+    else:
+        identity = os.fsencode(directory)
+    return hashlib.sha256(identity).hexdigest()[:32].translate(str.maketrans("0123456789abcdef", "abcdefghijklmnop"))
+
+
+def install_downloader(root, asset_name):
+    print("Checking the official yt-dlp release...", flush=True)
+    with urllib.request.urlopen("https://api.github.com/repos/yt-dlp/yt-dlp/releases/latest", timeout=30) as reply:
+        asset = next((a for a in json.load(reply)["assets"] if a["name"] == asset_name), None)
+    if not asset or not re.fullmatch(r"sha256:[0-9a-f]{64}", asset.get("digest") or ""):
+        raise ValueError("The official yt-dlp release did not supply a SHA-256 checksum.")
+    expected = asset["digest"].split(":")[1]
+    target = root / asset_name
+    def checksum(path):
+        digest = hashlib.sha256()
+        with path.open("rb") as source:
+            for chunk in iter(lambda: source.read(1024 * 1024), b""):
+                digest.update(chunk)
+        return digest.hexdigest()
+    if target.is_file() and not target.is_symlink() and checksum(target) == expected:
+        return
+    print("Installing the verified yt-dlp dependency...", flush=True)
+    with tempfile.NamedTemporaryFile(dir=root, delete=False) as out:
+        staging = Path(out.name)
+    try:
+        with urllib.request.urlopen(asset["browser_download_url"], timeout=90) as reply, staging.open("wb") as out:
+            shutil.copyfileobj(reply, out)
+        if checksum(staging) != expected:
+            raise ValueError("The downloaded yt-dlp checksum did not match the official release.")
+        staging.chmod(0o755)
+        staging.replace(target)
+    finally:
+        staging.unlink(missing_ok=True)
+
+
 def install(extension_ids):
     for extension_id in extension_ids:
         if not re.fullmatch("[a-p]{32}", extension_id):
             raise ValueError("The Chromium extension ID must contain 32 letters from a through p.")
     windows = os.name == "nt"
     darwin = sys.platform == "darwin"
+    if not windows and sys.version_info < (3, 11):
+        raise ValueError("ReelCatch YouTube setup requires Python 3.11 or newer.")
     home = Path.home()
     base = Path(os.environ["LOCALAPPDATA"]) if windows else home / ("Library/Application Support" if darwin else ".local/share")
     root = base / "ReelCatch" / "YouTube"
     root.mkdir(parents=True, exist_ok=True)
     frozen = getattr(sys, "frozen", False)
     src = Path(sys.executable if frozen else __file__).resolve()
-    host = root / ("reelcatch-youtube.exe" if frozen and windows else "reelcatch-youtube.py")
     if windows and not frozen:
-        raise ValueError("Use the Windows helper from the ReelCatch release.")
-    if windows:
-        print("Downloading the current official yt-dlp release…", flush=True)
-        with urllib.request.urlopen("https://api.github.com/repos/yt-dlp/yt-dlp/releases/latest", timeout=30) as reply:
-            asset = next(a for a in json.load(reply)["assets"] if a["name"] == "yt-dlp.exe")
-        with urllib.request.urlopen(asset["browser_download_url"], timeout=90) as reply:
-            data = reply.read()
-        if "sha256:" + hashlib.sha256(data).hexdigest() != asset.get("digest"):
-            raise ValueError("The downloaded yt-dlp checksum did not match the official release.")
-        with tempfile.NamedTemporaryFile(dir=root, delete=False) as out:
-            out.write(data)
-        Path(out.name).replace(root / "yt-dlp.exe")
-    else:
-        binary = shutil.which("yt-dlp")
-        if not binary:
-            raise ValueError("Install yt-dlp first, then run this installer again.")
-        link = root / "yt-dlp"
-        if not link.exists():
-            link.symlink_to(Path(binary).resolve())
+        raise ValueError("Run Setup.cmd from the extracted ReelCatch package.")
+    install_downloader(root, "yt-dlp.exe" if windows else "yt-dlp")
+    host = root / ("reelcatch-youtube.exe" if windows else "reelcatch-youtube.py")
     if src != host:
-        shutil.copy2(src, host)
+        with tempfile.NamedTemporaryFile(dir=root, delete=False) as out:
+            staging = Path(out.name)
+        try:
+            shutil.copy2(src, staging)
+            staging.replace(host)
+        finally:
+            staging.unlink(missing_ok=True)
     host.chmod(0o755)
+    if not windows:
+        launcher = root / "reelcatch-youtube"
+        launcher.write_text("#!/bin/sh\nexec " + shlex.join([sys.executable, str(host)]) + ' "$@"\n', encoding="utf-8")
+        launcher.chmod(0o755)
+        host = launcher
     manifest = {"name": HOST, "description": "ReelCatch YouTube format resolver", "path": str(host), "type": "stdio"}
     chromium = root / "chromium.json"
     origins = json.loads(chromium.read_text(encoding="utf-8"))["allowed_origins"] if chromium.exists() else []
@@ -194,7 +241,7 @@ def install(extension_ids):
             write_json(config / browser / "NativeMessagingHosts" / (HOST + ".json"), chrome_json)
         mozilla = config / "Mozilla/NativeMessagingHosts" if darwin else home / ".mozilla/native-messaging-hosts"
         write_json(mozilla / (HOST + ".json"), firefox_json)
-    print("Installed. Open your video in ReelCatch and click Scan again.")
+    print("ReelCatch YouTube setup is complete. Open the video in your browser and click Scan again.")
 
 
 if __name__ == "__main__":
@@ -202,10 +249,11 @@ if __name__ == "__main__":
         parser = argparse.ArgumentParser()
         parser.add_argument("--install", action="store_true")
         parser.add_argument("--extension-id", action="append", default=[])
+        parser.add_argument("--extension-dir", type=Path, action="append", default=[])
         args = parser.parse_args()
         try:
-            install(args.extension_id)
-        except (OSError, ValueError, StopIteration) as error:
+            install(args.extension_id + [chromium_id(directory) for directory in args.extension_dir])
+        except (OSError, ValueError) as error:
             sys.exit(str(error))
     else:
         serve()

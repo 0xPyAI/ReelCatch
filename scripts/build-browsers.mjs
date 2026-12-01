@@ -1,10 +1,13 @@
-import {mkdir, readFile, readdir, rename, rm, writeFile} from "node:fs/promises";
+import {mkdir, mkdtemp, readFile, readdir, rename, rm, writeFile} from "node:fs/promises";
+import {execFileSync} from "node:child_process";
+import {tmpdir} from "node:os";
 import {dirname, join, resolve} from "node:path";
 import {fileURLToPath, pathToFileURL} from "node:url";
 import {randomUUID} from "node:crypto";
 import {strToU8, zipSync} from "fflate";
 
 const project = dirname(dirname(fileURLToPath(import.meta.url)));
+const zipOptions = {level:6, mtime:new Date(2000,0,1)};
 
 async function filesUnder(root, relative = "") {
   const result = [];
@@ -33,13 +36,40 @@ function firefoxManifest(base) {
 async function saveArchive(path, files) {
   const staging = path + "." + randomUUID() + ".tmp";
   try {
-    const bytes = zipSync(files, {level:6, mtime:new Date(2000,0,1)});
+    const bytes = zipSync(files, zipOptions);
     await writeFile(staging, bytes, {flag:"wx"});
     await rename(staging, path);
   } finally { await rm(staging, {force:true}); }
 }
 
-export async function buildBrowsers(output = join(project, "dist")) {
+async function windowsResolver(executable) {
+  if (executable) return readWindowsHost(executable);
+  if (process.platform !== "win32") {
+    throw new Error("Set REELCATCH_WINDOWS_HOST to the Windows x64 resolver built from this checkout.");
+  }
+  const staging = await mkdtemp(join(tmpdir(), "reelcatch-native-"));
+  try {
+    execFileSync(process.env.REELCATCH_PYTHON || "python", ["-m", "PyInstaller", "--clean", "--onefile", "--console",
+      "--name", "reelcatch-youtube", "--distpath", staging, "--workpath", join(staging, "work"), "--specpath", staging,
+      join(project, "native/reelcatch_youtube.py")], {stdio:"inherit"});
+    return await readWindowsHost(join(staging, "reelcatch-youtube.exe"));
+  } finally {
+    await rm(staging, {recursive:true, force:true});
+  }
+}
+
+async function readWindowsHost(path) {
+  const bytes = await readFile(path);
+  const pe = bytes.length >= 64 ? bytes.readUInt32LE(60) : 0;
+  if (bytes.toString("ascii", 0, 2) !== "MZ" || pe < 64 || pe + 6 > bytes.length ||
+    bytes.readUInt32LE(pe) !== 0x4550 || bytes.readUInt16LE(pe + 4) !== 0x8664) {
+    throw new Error("The ReelCatch package requires a Windows x64 resolver executable.");
+  }
+  return bytes;
+}
+
+export async function buildRelease(output = join(project, "dist"), hostPath = process.env.REELCATCH_WINDOWS_HOST) {
+  const host = await windowsResolver(hostPath);
   const root = join(project, "extension"), common = {};
   for (const name of await filesUnder(root)) common[name] = await readFile(join(root, name));
   const manifest = JSON.parse(common["manifest.json"]);
@@ -48,14 +78,16 @@ export async function buildBrowsers(output = join(project, "dist")) {
   delete firefox["offscreen.html"];
   delete firefox["offscreen.js"];
   await mkdir(output, {recursive:true});
-  const chromiumPath = join(output, "reelcatch-chromium-" + manifest.version + ".zip");
-  const firefoxPath = join(output, "reelcatch-firefox-" + manifest.version + ".xpi");
-  await saveArchive(chromiumPath, common);
-  await saveArchive(firefoxPath, firefox);
-  return {chromiumPath, firefoxPath};
+  const bundle = {"ReelCatch-Firefox.xpi":[zipSync(firefox, zipOptions), {level:0}],
+    "native/reelcatch-youtube.exe":host,
+    "native/reelcatch_youtube.py":await readFile(join(project, "native/reelcatch_youtube.py"))};
+  for (const [name, data] of Object.entries(common)) bundle["chromium/" + name] = data;
+  for (const name of ["Setup.cmd", "Setup.sh", "INSTALL.txt"]) bundle[name] = await readFile(join(project, "native", name));
+  const path = join(output, "reelcatch-" + manifest.version + ".zip");
+  await saveArchive(path, bundle);
+  return path;
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
-  const builds = await buildBrowsers();
-  for (const path of Object.values(builds)) console.log(path);
+  console.log(await buildRelease());
 }

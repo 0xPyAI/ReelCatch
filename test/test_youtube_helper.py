@@ -1,6 +1,86 @@
+import hashlib
+import io
+import json
+import os
+from pathlib import Path
+import sys
+from tempfile import TemporaryDirectory
 import unittest
-from native.reelcatch_youtube import sources
+from unittest.mock import MagicMock, patch
 from xml.etree import ElementTree as ET
+from native.reelcatch_youtube import FIREFOX_ID, HOST, chromium_id, install, install_downloader, sources
+
+
+class BundledSetup(unittest.TestCase):
+    def test_uses_the_selected_chromium_folder_or_its_manifest_key(self):
+        with TemporaryDirectory() as temporary:
+            folder = Path(temporary) / "ReelCatch & café"
+            folder.mkdir()
+            manifest = folder / "manifest.json"
+            manifest.write_text('{"short_name":"ReelCatch"}', encoding="utf-8")
+            absolute = str(folder.resolve())
+            encoded = absolute.encode("utf-16-le") if os.name == "nt" else os.fsencode(absolute)
+            def expected(raw):
+                return "".join(chr(ord("a") + int(c, 16)) for c in hashlib.sha256(raw).hexdigest()[:32])
+            self.assertEqual(chromium_id(folder), expected(encoded))
+            manifest.write_text('{"short_name":"ReelCatch","key":"AQID"}', encoding="utf-8")
+            self.assertEqual(chromium_id(folder), expected(bytes([1, 2, 3])))
+            manifest.write_text('{"short_name":"Other"}', encoding="utf-8")
+            with self.assertRaisesRegex(ValueError, "ReelCatch Chromium folder"):
+                chromium_id(folder)
+
+    def test_failed_verification_preserves_installed_dependency_and_retry_uses_verified_bytes(self):
+        with TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            name, body = "yt-dlp", b"official download"
+            target = root / name
+            target.write_bytes(b"previous version")
+            asset = {"name": name, "browser_download_url": "https://example.invalid/asset",
+                     "digest": "sha256:" + hashlib.sha256(body).hexdigest()}
+            release = json.dumps({"assets": [asset]}).encode()
+            with patch("urllib.request.urlopen", side_effect=[io.BytesIO(release), io.BytesIO(b"incomplete")]):
+                with self.assertRaisesRegex(ValueError, "checksum"):
+                    install_downloader(root, name)
+            self.assertEqual(target.read_bytes(), b"previous version")
+            self.assertEqual(list(root.iterdir()), [target])
+            with patch("urllib.request.urlopen", side_effect=[io.BytesIO(release), io.BytesIO(body), io.BytesIO(release)]) as get:
+                install_downloader(root, name)
+                install_downloader(root, name)
+                self.assertEqual(get.call_count, 3)
+            self.assertEqual(target.read_bytes(), body)
+
+    @unittest.skipUnless(os.name == "nt", "uses the Windows registrar")
+    def test_setup_keeps_existing_chromium_permission_and_registers_both_browser_families(self):
+        import winreg
+        with TemporaryDirectory() as temporary:
+            app = Path(temporary)
+            host = app / "packaged.exe"
+            host.write_bytes(b"packaged native host")
+            installed = app / "ReelCatch/YouTube"
+            installed.mkdir(parents=True)
+            manifest = installed / "chromium.json"
+            old, new = "a" * 32, "b" * 32
+            manifest.write_text(json.dumps({"allowed_origins": [f"chrome-extension://{old}/"]}), encoding="utf-8")
+            def key(_hive, name):
+                entry = MagicMock()
+                entry.__enter__.return_value = name
+                return entry
+            with patch.dict(os.environ, {"LOCALAPPDATA": str(app)}), patch.object(sys, "frozen", True, create=True), \
+                    patch.object(sys, "executable", str(host)), patch("native.reelcatch_youtube.install_downloader"), \
+                    patch.object(winreg, "CreateKey", side_effect=key), patch.object(winreg, "SetValueEx") as write:
+                install([new])
+                install([new])
+            chromium = json.loads(manifest.read_text(encoding="utf-8"))
+            self.assertEqual(chromium["allowed_origins"], [f"chrome-extension://{i}/" for i in (old, new)])
+            self.assertEqual(Path(chromium["path"]).read_bytes(), host.read_bytes())
+            firefox_path = installed / "firefox.json"
+            firefox = json.loads(firefox_path.read_text(encoding="utf-8"))
+            self.assertEqual(firefox["allowed_extensions"], [FIREFOX_ID])
+            self.assertEqual(firefox["path"], chromium["path"])
+            entries = {call.args[0]: call.args[-1] for call in write.call_args_list}
+            for vendor in [r"Google\Chrome", r"BraveSoftware\Brave-Browser", "Chromium", r"Microsoft\Edge", "Mozilla"]:
+                self.assertEqual(entries[rf"Software\{vendor}\NativeMessagingHosts\{HOST}"],
+                                 str(firefox_path if vendor == "Mozilla" else manifest))
 
 
 class YoutubeFormats(unittest.TestCase):

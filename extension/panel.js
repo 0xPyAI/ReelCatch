@@ -182,9 +182,8 @@ function renderMedia() {
   $("youtube-formats").hidden = !showResolver;
   if (showResolver) {
     $("youtube-format-status").textContent = resolver.phase === "loading" ? "Finding downloadable YouTube qualities…" :
-      resolver.phase === "missing" ? "For more YouTube qualities, install the free helper." : resolver.message;
-    $("youtube-helper").hidden = resolver.phase !== "missing";
-    $("youtube-extension-id").textContent = /^[a-p]{32}$/.test(api.runtime.id) ? " · Extension ID " + api.runtime.id : "";
+      resolver.phase === "missing" ? "Run the setup included in your ReelCatch download to find more YouTube qualities." : resolver.message;
+    $("youtube-setup").hidden = resolver.phase !== "missing";
   }
   const ids = new Set(list.map(i => i.id));
   for (const id of selected) if (!ids.has(id)) selected.delete(id);

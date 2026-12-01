@@ -1,22 +1,39 @@
 import assert from "node:assert/strict";
-import {mkdtemp, readFile, rm} from "node:fs/promises";
+import {mkdtemp, readFile, readdir, rm, writeFile} from "node:fs/promises";
 import {tmpdir} from "node:os";
 import {join} from "node:path";
 import {test} from "node:test";
 import {unzipSync, strFromU8} from "fflate";
-import {buildBrowsers} from "../scripts/build-browsers.mjs";
+import {buildRelease} from "../scripts/build-browsers.mjs";
 import {extensionApi, openSidePanel} from "../extension/platform.js";
 
-test("both installable archives include their manifest entry points and shared media files", async t => {
+test("one release contains the resolver, setup and both working browser layouts", async t => {
   const directory = await mkdtemp(join(tmpdir(), "reelcatch-build-"));
   t.after(() => rm(directory, {recursive:true, force:true}));
-  const {chromiumPath, firefoxPath} = await buildBrowsers(directory);
-  const chromium = unzipSync(await readFile(chromiumPath));
-  const firefox = unzipSync(await readFile(firefoxPath));
+  const host = join(directory, "resolver.exe"), output = join(directory, "dist");
+  await writeFile(host, "incomplete");
+  await assert.rejects(buildRelease(output, host), /Windows x64/);
+  const executable = Buffer.alloc(128);
+  executable.write("MZ");
+  executable.writeUInt32LE(64, 60);
+  executable.writeUInt32LE(0x4550, 64);
+  executable.writeUInt16LE(0x8664, 68);
+  await writeFile(host, executable);
+  const releasePath = await buildRelease(output, host);
+  const bundle = unzipSync(await readFile(releasePath));
+  const chromium = Object.fromEntries(Object.entries(bundle).filter(([path]) => path.startsWith("chromium/"))
+    .map(([path, data]) => [path.slice("chromium/".length), data]));
+  const firefox = unzipSync(bundle["ReelCatch-Firefox.xpi"]);
   const mv3 = JSON.parse(strFromU8(chromium["manifest.json"]));
   const mv2 = JSON.parse(strFromU8(firefox["manifest.json"]));
   const source = JSON.parse(await readFile(new URL("../extension/manifest.json", import.meta.url), "utf8"));
   assert.deepEqual(mv3, source);
+  assert.deepEqual(await readdir(output), ["reelcatch-" + source.version + ".zip"]);
+  assert.deepEqual(Buffer.from(bundle["native/reelcatch-youtube.exe"]), executable);
+  assert.match(strFromU8(bundle["Setup.cmd"]), /native\\reelcatch-youtube\.exe" --install --extension-dir/);
+  assert.match(strFromU8(bundle["Setup.sh"]), /native\/reelcatch_youtube\.py" --install --extension-dir/);
+  assert.ok(!strFromU8(bundle["Setup.sh"]).includes("\r"));
+  assert.ok(bundle["INSTALL.txt"].length && bundle["native/reelcatch_youtube.py"].length);
   assert.equal(mv3.manifest_version, 3);
   assert.equal(mv2.manifest_version, 2);
   assert.equal(mv2.version, mv3.version);

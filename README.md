@@ -24,29 +24,32 @@ The film frames in these screenshots are licensed under Creative Commons Attribu
 
 ## Install or update
 
-Download the 2.4.4 packages below, or build them locally with `npm ci` followed by `npm run build`. The build writes the Chromium ZIP and Firefox XPI to `dist/`. [https://github.com/0xPyAI/ReelCatch/releases/latest](https://github.com/0xPyAI/ReelCatch/releases/latest)
+**Download ReelCatch 2.4.5** and extract the whole ZIP into a folder you plan to keep. It contains the Chromium extension, Firefox add-on and YouTube resolver. [https://github.com/0xPyAI/ReelCatch/releases/download/v2.4.5/reelcatch-2.4.5.zip](https://github.com/0xPyAI/ReelCatch/releases/download/v2.4.5/reelcatch-2.4.5.zip)
+
+Run setup once for your desktop account, then load ReelCatch in your browser. Both browsers use the same setup. It automatically installs yt-dlp from its official release and verifies the SHA-256 checksum. Setup needs internet access.
+
+- **Windows x64** — Double-click `Setup.cmd` in the extracted folder.
+- **macOS or Linux** — With Python 3.11 or newer installed, open a terminal in the extracted folder and run `sh Setup.sh`.
 
 ### Chromium desktop
 
 1. Open the extensions page in your browser and enable **Developer mode**. [brave://extensions/](brave://extensions/) · [chrome://extensions/](chrome://extensions/) · [edge://extensions/](edge://extensions/)
-2. Download and extract the Chromium ZIP. Choose **Load unpacked** and select the extracted folder that contains `manifest.json`. From a source checkout, select the `extension` folder. [https://github.com/0xPyAI/ReelCatch/releases/download/v2.4.4/reelcatch-chromium-2.4.4.zip](https://github.com/0xPyAI/ReelCatch/releases/download/v2.4.4/reelcatch-chromium-2.4.4.zip)
-3. To update an existing install, finish active transfers and extract the new build into the folder you originally loaded. Click **Reload** on the ReelCatch card, then refresh the video page.
+2. Choose **Load unpacked** and select the `chromium` folder inside the extracted package. Setup registers that folder automatically.
+3. For future updates, finish active transfers, extract the new package over the same folder and click **Reload** on the ReelCatch card. Refresh the video page. If you move the folder, run setup again for its new location.
+
+**Updating from 2.4.4 or earlier** — To keep your settings and history, copy the **contents** of `chromium` into the extension folder your browser already loads. Run `Setup.cmd "path to your existing extension folder"` from the new package on Windows, or `sh Setup.sh "path to your existing extension folder"` on macOS or Linux. Click **Reload**. The same setup command works with the `extension` folder in a source checkout.
 
 ### Firefox desktop
 
 1. Open [about:debugging#/runtime/this-firefox](about:debugging#/runtime/this-firefox) and choose **Load Temporary Add-on**.
-2. Download the Firefox XPI, select it in the file picker, then refresh the video page. Firefox removes a temporary installation on restart. Permanent installation in standard Firefox requires a Mozilla-signed XPI. [https://github.com/0xPyAI/ReelCatch/releases/download/v2.4.4/reelcatch-firefox-2.4.4.xpi](https://github.com/0xPyAI/ReelCatch/releases/download/v2.4.4/reelcatch-firefox-2.4.4.xpi) · [https://extensionworkshop.com/documentation/develop/temporary-installation-in-firefox/](https://extensionworkshop.com/documentation/develop/temporary-installation-in-firefox/)
+2. Select `ReelCatch-Firefox.xpi` inside the extracted package, then refresh the video page. Firefox removes a temporary installation on restart. Permanent installation in standard Firefox requires a Mozilla-signed XPI. [https://extensionworkshop.com/documentation/develop/temporary-installation-in-firefox/](https://extensionworkshop.com/documentation/develop/temporary-installation-in-firefox/)
 3. Use the toolbar popup or open ReelCatch in the Firefox sidebar. The Firefox build runs in regular windows only. Firefox shares extension background state across regular and private windows, so ReelCatch disables private-window access to keep media links and download history separate. [https://developer.mozilla.org/en-US/docs/Mozilla/Add-ons/WebExtensions/manifest.json/incognito](https://developer.mozilla.org/en-US/docs/Mozilla/Add-ons/WebExtensions/manifest.json/incognito)
 
 ## YouTube downloads
 
-The free YouTube helper finds the original downloadable streams when the watch page only shows a low-resolution file. ReelCatch downloads the selected video and soundtrack in the browser and combines them into an MP4. You can leave the player paused.
+The bundled resolver uses yt-dlp to find the downloadable streams when the watch page only shows a low-resolution file. Browsers require a one-time desktop registration to use the resolver. Running setup again also updates yt-dlp. [https://github.com/yt-dlp/yt-dlp](https://github.com/yt-dlp/yt-dlp)
 
-1. On Windows x64, extract the helper ZIP and run `Install.cmd`. For Brave, Chrome or Edge, paste the extension ID shown in ReelCatch. For Firefox, press Enter. The installer sets up the helper for your Windows account and checks the official yt-dlp download against its published SHA-256. Running it again updates yt-dlp. [https://github.com/0xPyAI/ReelCatch/releases/download/v2.4.4/reelcatch-youtube-helper-2.4.4.zip](https://github.com/0xPyAI/ReelCatch/releases/download/v2.4.4/reelcatch-youtube-helper-2.4.4.zip)
-2. On Linux or macOS, install yt-dlp and Python 3, then run `python3 native/reelcatch_youtube.py --install` from the repository. For a Chromium browser, append `--extension-id YOUR_EXTENSION_ID`. [https://github.com/yt-dlp/yt-dlp#installation](https://github.com/yt-dlp/yt-dlp#installation)
-3. Open the watch page, click **Scan again**, select a quality beside **Download**, and click **Download**. The dropdown lists the resolutions the source supplies. **More download options** includes the available audio languages.
-
-To build the Windows helper from source, install PyInstaller in a Python 3 environment and run `scripts/build-youtube-helper.ps1 -Python <path-to-python.exe>`.
+Open the watch page, click **Scan again**, choose a quality beside **Download**, and click **Download**. The dropdown lists the resolutions the source supplies. **More download options** includes the available audio languages. ReelCatch downloads the selected video and soundtrack and combines them in the browser. You can leave the player paused.
 
 ## Work with media
 
@@ -73,6 +76,8 @@ To build the Windows helper from source, install PyInstaller in a Python 3 envir
 Subfolders are relative to the browser’s Downloads directory. A filename template can use a title, site, date, time, format, quality label, or text matched by a site-specific CSS selector. Settings can be exported and imported as JSON.
 
 ## Compatibility and local data
+
+ReelCatch 2.4.5 was tested from the combined ZIP. On Windows, Chromium and Firefox each showed one card with eight YouTube resolutions from 144p to 2160p, plus audio. Both accepted the 2160p selection. Ubuntu setup also registered the resolver for both browser families and returned downloadable streams for the same video. [https://www.youtube.com/watch?v=8peJK-8BSQA](https://www.youtube.com/watch?v=8peJK-8BSQA)
 
 With ReelCatch 2.4.4, Brave and Firefox recovered a failed Eporner download from its original error after the source tab was closed. Brave completed the 720p download, and the saved MP4 contained 1280 × 720 H.264 video and AAC audio.
 
@@ -118,13 +123,16 @@ Create an opaque square ReelCatch icon. A bold mint R, shaped like a curling fil
 
 </details>
 
-The extension folder includes the runtime dependencies. From the project root, run the commands below to reproduce the bundled libraries, run the tests, and build both browser packages. FFmpeg and FFprobe enable the media integration tests.
+The extension folder includes the runtime libraries. To build the complete release on Windows x64, install PyInstaller with `python -m pip install pyinstaller`. If it is installed in a different Python environment, set `REELCATCH_PYTHON` to that interpreter. On other build platforms, set `REELCATCH_WINDOWS_HOST` to the Windows x64 resolver built from the same source revision. FFmpeg and FFprobe enable the media integration tests.
 
 ~~~sh
 npm ci
 npm run vendor
 npm test
+python -B -m unittest discover -s test -p test_youtube_helper.py
 npm run build
 ~~~
+
+The release build writes one versioned ZIP under `dist/`, including both browser formats and the resolver.
 
 The pinned media toolkit and software encoders include source references and license notices in the vendor directory. [https://github.com/0xPyAI/ReelCatch/tree/main/extension/vendor](https://github.com/0xPyAI/ReelCatch/tree/main/extension/vendor)

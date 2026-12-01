@@ -1,2 +1,5 @@
 # Preserve the bytes of packaged third-party code and upstream license texts.
 extension/vendor/** -text -whitespace
+native/Setup.cmd text eol=crlf
+native/Setup.sh text eol=lf
+native/reelcatch_youtube.py text eol=lf
