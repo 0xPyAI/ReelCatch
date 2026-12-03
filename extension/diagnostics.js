@@ -6,7 +6,7 @@ export function scanFacts(value = {}) {
   if (seen && typeof seen === "object") {
     const number = n => Number.isFinite(n) && n > 0 ? Math.round(n) : 0;
     facts.watching = {src:typeof seen.src === "string" && seen.src.length <= 8192 && /^https?:\/\//i.test(seen.src) ? seen.src : "",
-      stream:seen.stream === true, started:seen.started === true, area:number(seen.area), duration:number(seen.duration)};
+      stream:seen.stream === true, inUse:seen.inUse === true, started:seen.started === true, area:number(seen.area), duration:number(seen.duration)};
   }
   return facts;
 }

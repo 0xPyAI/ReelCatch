@@ -87,10 +87,19 @@
     return site(url.hostname) === site(here.hostname) && url.href !== here.href ? url.href : '';
   }
 
-  // The player that a person watches: the largest video, preferring one that plays a long clip.
-  // A short clip that plays first, such as an advertisement, weighs less. Hover previews in tiles do not count.
+  // The last press of the pointer, in page coordinates. As in IDM, the player that a person clicks or focuses is the one in use.
+  let lastPress = null;
+  document.addEventListener('pointerdown', event => {
+    lastPress = {x: event.clientX + (globalThis.scrollX || 0), y: event.clientY + (globalThis.scrollY || 0)};
+    if (timer === undefined) timer = setTimeout(flush, 100);
+  }, {capture: true, passive: true});
+
+  // The player that a person watches. A player in use comes first, then the largest video, preferring one that plays a long clip.
+  // A short clip that plays first, such as an advertisement, weighs less, and so does a wide strip.
+  // Hover previews in tiles, hidden players and players moved off the page do not count.
   function watchedPlayer() {
     let best, bestScore = 0;
+    const left = globalThis.scrollX || 0, top = globalThis.scrollY || 0;
     for (const player of allPlayers('video')) {
       if (player.parentElement?.closest?.('a[href]') && tilePage(player)) continue;
       // A player without a source shows nothing yet, even when a script asked it to play.
@@ -98,15 +107,20 @@
       if (!address && !player.srcObject) continue;
       const box = player.getBoundingClientRect?.();
       if (!box || box.width < 200 || box.height < 112) continue;
+      if (box.right + left <= 0 || box.bottom + top <= 0 || globalThis.getComputedStyle?.(player)?.visibility === 'hidden') continue;
+      const inUse = player === document.activeElement || (!!lastPress && box.left + left <= lastPress.x && lastPress.x <= box.right + left &&
+        box.top + top <= lastPress.y && lastPress.y <= box.bottom + top);
       const started = player.currentTime > 0 || (player.paused === false && player.readyState >= 2);
       const duration = Number.isFinite(player.duration) && player.duration > 0 ? player.duration : 0;
-      const score = box.width * box.height * (started ? 4 : 1) * (duration && duration < 45 ? 0.2 : 1);
-      if (score > bestScore) { bestScore = score; best = {player, box, started, duration, address}; }
+      // A player in use comes before every other player. The others compare by size, playback and clip length.
+      const score = (inUse ? 1e9 : 0) + box.width * box.height * (started ? 4 : 1) * (duration && duration < 45 ? 0.2 : 1) *
+        (box.width >= box.height * 3 ? 0.25 : 1);
+      if (score > bestScore) { bestScore = score; best = {player, box, inUse, started, duration, address}; }
     }
     if (!best) return null;
-    const {player, box, started, duration, address} = best;
+    const {player, box, inUse, started, duration, address} = best;
     return {src: mediaUrl(address)?.href || '', stream: !!player.srcObject || /^(?:blob|mediasource):/i.test(address),
-      area: Math.round(box.width * box.height), started, duration: Math.round(duration)};
+      area: Math.round(box.width * box.height), inUse, started, duration: Math.round(duration)};
   }
 
   function add(changes, url, fields, rank, player = false) {

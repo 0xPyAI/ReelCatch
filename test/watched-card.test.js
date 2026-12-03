@@ -47,36 +47,63 @@ test("the largest playing player wins, a short clip that plays weighs less, and 
   assert.equal(watchedCard(cards, frames).id, "ad");
   assert.equal(watchedCard(cards, {0:{player:false, frame:"doc"}}), null);
   assert.equal(watchedCard(cards, undefined), null);
+  // As in IDM, a player that the person clicked or focused comes before a larger player that plays.
+  frames[0].watching = {...frames[0].watching, area:480 * 270, inUse:true};
+  assert.equal(watchedCard(cards, frames).id, "main");
 });
 
 test("the scan keeps only a well-formed report of the watched player", () => {
   const facts = scanFacts({player:true, watching:{src:"javascript:alert(1)", stream:"yes", started:true, area:-5, duration:12.6, extra:1}});
-  assert.deepEqual(facts.watching, {src:"", stream:false, started:true, area:0, duration:13});
+  assert.deepEqual(facts.watching, {src:"", stream:false, inUse:false, started:true, area:0, duration:13});
   assert.equal(scanFacts({player:true}).watching, undefined);
   assert.equal(scanFacts({watching:{src:"https://cdn.example/a.mp4", area:1000}}).watching.src, "https://cdn.example/a.mp4");
 });
 
-test("the page scan reports the largest player and leaves out small players and tile previews", async () => {
-  const messages = [];
-  const link = {getAttribute:name => name === "href" ? "/watch/77" : null};
-  const video = (src, width, height, extra = {}) => ({localName:"video", currentSrc:src, readyState:4, paused:false, currentTime:3, duration:600,
-    children:[], videoWidth:width, videoHeight:height, getAttribute:name => name === "src" ? src : null, matches:() => false, closest:() => null,
-    getBoundingClientRect:() => ({width, height}), parentElement:{closest:() => null}, ...extra});
-  const players = [
-    // A large player that a script asked to play before it had a source.
-    video("", 1280, 720, {readyState:0, currentTime:0}),
-    video("https://cdn.example/small.mp4", 160, 90),
-    video("https://cdn.example/tile.mp4", 900, 500, {parentElement:{closest:selector => selector === "a[href]" ? link : null}}),
-    video("blob:https://videos.example/0f1e", 854, 480),
-    video("https://cdn.example/paused.mp4", 640, 360, {paused:true, currentTime:0}),
-  ];
-  const document = {baseURI:page, title:"Watch", isConnected:true, readyState:"complete", addEventListener() {}, querySelector:() => null,
+// Runs the page scanner over stand-in players at fixed places on the page and returns its report of the watched player.
+async function scanPlayers(players, {press, focused} = {}) {
+  const messages = [], listeners = {};
+  const document = {baseURI:page, title:"Watch", isConnected:true, readyState:"complete", activeElement:focused, querySelector:() => null,
+    addEventListener(type, listener) { (listeners[type] ||= []).push(listener); },
     querySelectorAll:selector => selector === "video" || selector === "video, audio" ? players : []};
-  const context = {document, location:new URL(page), URL, Node:{ELEMENT_NODE:1}, customElements:null,
+  const context = {document, location:new URL(page), URL, Node:{ELEMENT_NODE:1}, customElements:null, scrollX:0, scrollY:100,
+    getComputedStyle:element => ({visibility:element.hiddenStyle ? "hidden" : "visible"}),
     window:{addEventListener() {}}, MutationObserver:class { observe() {} }, performance:{getEntriesByType:() => []},
     setTimeout:() => 1, clearTimeout() {}, chrome:{runtime:{sendMessage:async message => messages.push(message), onMessage:{addListener() {}}}}};
   runInNewContext(await readFile(new URL("../extension/scan.js", import.meta.url), "utf8"), context);
+  for (const listener of press ? listeners.pointerdown : []) listener({...press, composedPath:() => []});
   await runInNewContext('globalThis[Symbol.for("reelcatch.mediaScanner")]()', context);
-  const facts = messages.find(message => message.facts)?.facts;
-  assert.deepEqual(JSON.parse(JSON.stringify(facts.watching)), {src:"", stream:true, area:854 * 480, started:true, duration:600});
+  return JSON.parse(JSON.stringify(messages.find(message => message.facts)?.facts.watching ?? null));
+}
+
+// A stand-in player. Its box is in viewport coordinates; the stand-in page is scrolled down by 100 pixels.
+const video = (src, left, top, width, height, extra = {}) => ({localName:"video", currentSrc:src, readyState:4, paused:false, currentTime:3,
+  duration:600, children:[], videoWidth:width, videoHeight:height, getAttribute:name => name === "src" ? src : null, matches:() => false,
+  closest:() => null, parentElement:{closest:() => null},
+  getBoundingClientRect:() => ({left, top, width, height, right:left + width, bottom:top + height}), ...extra});
+
+test("the page scan reports the largest player and leaves out small, hidden, moved and tile players", async () => {
+  const link = {getAttribute:name => name === "href" ? "/watch/77" : null};
+  const players = [
+    // A large player that a script asked to play before it had a source.
+    video("", 0, 0, 1280, 720, {readyState:0, currentTime:0}),
+    video("https://cdn.example/small.mp4", 0, 0, 160, 90),
+    video("https://cdn.example/tile.mp4", 0, 0, 900, 500, {parentElement:{closest:selector => selector === "a[href]" ? link : null}}),
+    video("https://cdn.example/hidden.mp4", 0, 0, 1000, 560, {hiddenStyle:true}),
+    video("https://cdn.example/moved.mp4", -3000, -3000, 1000, 560),
+    video("blob:https://videos.example/0f1e", 40, 60, 854, 480),
+    video("https://cdn.example/paused.mp4", 40, 600, 640, 360, {paused:true, currentTime:0}),
+  ];
+  assert.deepEqual(await scanPlayers(players), {src:"", stream:true, area:854 * 480, inUse:false, started:true, duration:600});
+});
+
+test("as in IDM, the player that the person pressed or focused is the watched player", async () => {
+  const main = video("blob:https://videos.example/0f1e", 40, 60, 854, 480);
+  const side = video("https://cdn.example/side.mp4", 920, 60, 320, 180, {paused:true, currentTime:0});
+  // The press is in viewport coordinates. The scan compares it with the page position of each player.
+  const pressed = await scanPlayers([main, side], {press:{clientX:1000, clientY:120}});
+  assert.equal(pressed.src, "https://cdn.example/side.mp4");
+  assert.equal(pressed.inUse, true);
+  assert.equal((await scanPlayers([main, side], {focused:side})).src, "https://cdn.example/side.mp4");
+  // A press outside every player changes nothing.
+  assert.equal((await scanPlayers([main, side], {press:{clientX:5, clientY:5}})).stream, true);
 });

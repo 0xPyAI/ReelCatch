@@ -251,7 +251,8 @@ export function mediaCatalog(rawItems, pageUrl, documentId) {
   return {items, byId};
 }
 
-// The card of the video that a person watches, from the largest player that the page scan reported.
+// The card of the video that a person watches, from the players that the page scan reported for each frame.
+// As in IDM, a player that the person clicked or focused comes first, then the largest player, preferring one that plays.
 // A player that reads a file directly names that file. A streaming player owns the playlists of its own frame.
 // It reads the master playlist before the quality playlists, and the catalog lists the newest card first.
 export function watchedCard(cards, scanFrames = {}) {
@@ -259,7 +260,7 @@ export function watchedCard(cards, scanFrames = {}) {
   for (const facts of Object.values(scanFrames || {})) {
     const seen = facts?.watching;
     if (!seen?.area) continue;
-    const score = seen.area * (seen.started ? 4 : 1) * (seen.duration && seen.duration < 45 ? 0.2 : 1);
+    const score = (seen.inUse ? 1e9 : 0) + seen.area * (seen.started ? 4 : 1) * (seen.duration && seen.duration < 45 ? 0.2 : 1);
     if (score > best) { best = score; watching = {...seen, frame:facts.frame}; }
   }
   if (!watching) return null;
