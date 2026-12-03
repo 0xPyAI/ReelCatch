@@ -24,7 +24,7 @@ The film frames in these screenshots are licensed under Creative Commons Attribu
 
 ## Install or update
 
-**Download ReelCatch 2.4.8** and extract the whole ZIP into a folder you plan to keep. It contains the Chromium extension, Firefox add-on and media resolver. [https://github.com/0xPyAI/ReelCatch/releases/download/v2.4.8/reelcatch-2.4.8.zip](https://github.com/0xPyAI/ReelCatch/releases/download/v2.4.8/reelcatch-2.4.8.zip)
+**Download ReelCatch 2.4.9** and extract the whole ZIP into a folder you plan to keep. It contains the Chromium extension, Firefox add-on and media resolver. [https://github.com/0xPyAI/ReelCatch/releases/download/v2.4.9/reelcatch-2.4.9.zip](https://github.com/0xPyAI/ReelCatch/releases/download/v2.4.9/reelcatch-2.4.9.zip)
 
 Load ReelCatch in your browser to save media files and supported HLS and DASH streams. Run the included setup for additional qualities on YouTube and other supported public video pages. If you used the YouTube-only helper from 2.4.6 or earlier, run setup again to update it. Both browsers share the resolver. Setup downloads yt-dlp from its official release and verifies its SHA-256 checksum.
 
