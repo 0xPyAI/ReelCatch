@@ -137,6 +137,7 @@ html:not(.side) .panel > main { height:100%; }
 .quality-picker select { position:absolute; inset:0; width:100%; height:100%; min-height:0; opacity:0; cursor:pointer; }
 .quality-picker:has(select:focus-visible) { outline:3px solid #438362; outline-offset:2px; }
 .more-source { width:29px; padding:0; border:1px solid transparent; border-radius:6px; background:transparent; color:var(--muted); font-size:18px; font-weight:750; }
+.more-media { justify-self:start; padding:4px 6px; min-height:0; }
 .quality-picker:hover,.more-source:hover { background:var(--mint); }
 .source-tools { gap:6px; }
 #preview-dialog { width:min(480px,94vw); }

@@ -6,7 +6,8 @@
 // Usage, from the project folder: node live-tests/site-coverage.mjs live-tests/sites.json [only,names]
 // Settings (environment): RC_BROWSER (Chromium-based browser program), RC_EXT (unpacked extension folder),
 // RC_OUT (result JSON), RC_PROFILE (throwaway profile folder), RC_CONCURRENCY, RC_SCAN=0 (skip "Scan again"),
-// RC_DOWNLOAD=1 (click Download on the best card and inspect the saved file; use RC_CONCURRENCY=1), RC_DL (download folder).
+// RC_DOWNLOAD=1 (click Download on the best card and inspect the saved file; use RC_CONCURRENCY=1), RC_DL (download folder),
+// RC_SECURE_DNS=1 (resolve names with DNS over HTTPS). The panel shows the cards that it does not fold; the log adds "+N folded".
 // The desktop resolver answers only the extension IDs that its setup registered. Run setup for RC_EXT to include it.
 import {execFileSync, spawn} from "node:child_process";
 import fs from "node:fs";
@@ -33,6 +34,9 @@ fs.rmSync(DL, {recursive: true, force: true});
 fs.mkdirSync(DL, {recursive: true});
 fs.writeFileSync(path.join(PROFILE, "Default", "Preferences"), JSON.stringify({
   download: {default_directory: DL, prompt_for_download: false, directory_upgrade: true}, savefile: {default_directory: DL}}));
+// RC_SECURE_DNS=1 resolves names through DNS over HTTPS, as a browser with secure DNS does. Some networks block sites in plain DNS.
+if (process.env.RC_SECURE_DNS === "1") fs.writeFileSync(path.join(PROFILE, "Local State"),
+  JSON.stringify({dns_over_https: {mode: "secure", templates: "https://chrome.cloudflare-dns.com/dns-query"}}));
 const browser = spawn(BROWSER, ["--headless=new", `--remote-debugging-port=${PORT}`, `--user-data-dir=${PROFILE}`,
   "--no-first-run", "--no-default-browser-check", "--disable-sync", `--load-extension=${EXT}`, `--disable-extensions-except=${EXT}`,
   "--window-size=1366,850", "--mute-audio", "--autoplay-policy=no-user-gesture-required", "--lang=en-US",
@@ -70,7 +74,7 @@ const PANEL = `(() => { const cards = [...document.querySelectorAll("article.sou
       button: a.querySelector(".quick-save")?.textContent, label: a.querySelector(".download-quality")?.textContent, options: opts.length,
       heights: [...new Set(opts.map(height).filter(Boolean))].sort((x, y) => y - x), audio: opts.filter(t => /^Audio ·/.test(t)).length, sample: opts.slice(0, 3)}; });
   const formats = document.getElementById("youtube-formats"), notice = document.getElementById("notice");
-  return {site: document.getElementById("site")?.textContent, count: cards.length, cards,
+  return {site: document.getElementById("site")?.textContent, count: cards.length, cards, more: document.querySelector(".more-media")?.textContent || "",
     empty: cards.length ? "" : (document.getElementById("media-list")?.innerText || "").replace(/\\s+/g, " ").slice(0, 240),
     resolver: formats && !formats.hidden ? document.getElementById("youtube-format-status")?.textContent : "", notice: notice && !notice.hidden ? notice.textContent : ""}; })()`;
 
@@ -256,13 +260,14 @@ try {
     } catch (e) { r.error = e.message; }
     finally { if (windowId != null) await evalIn(control, `chrome.windows.remove(${windowId}).then(() => true, () => false)`).catch(() => {}); }
     r.seconds = Math.round((Date.now() - t0) / 1000);
-    const cell = v => v ? v.count + (v.count ? " " + JSON.stringify(v.cards.map(c => c.heights[0] || c.format)).slice(0, 60) : "") : "-";
+    const folded = v => Number(/\((\d+)\)/.exec(v.more || "")?.[1] || 0);
+    const cell = v => v ? v.count + (v.count ? " " + JSON.stringify(v.cards.map(c => c.heights[0] || c.format)).slice(0, 60) : "") + (folded(v) ? " +" + folded(v) + " folded" : "") : "-";
     log(site.name.padEnd(13), "badge:", r.badge, "| auto:", cell(r.auto), "| scan:", SCAN ? cell(r.scan) : "-", "| playing:", r.playing,
       "| check:", r.check ? (r.check.ok ? "OK" : (r.check.error || r.check.message || "").slice(0, 80)) : "-",
       r.download ? "| download: " + r.download.status + (r.download.error ? " (" + String(r.download.error).slice(0, 70) + ")" : "") + (r.download.probe ? " [" + r.download.probe.slice(0, 110) + "]" : "") : "",
       r.error ? "| ERROR " + r.error : "", !r.auto?.count && r.auto?.empty ? "| " + r.auto.empty.slice(0, 90) : "");
     results.push(r);
-    fs.writeFileSync(OUT, JSON.stringify(results, null, 1));
+    try { fs.writeFileSync(OUT, JSON.stringify(results, null, 1)); } catch (e) { log("results not written:", e.message); }
   }
 
   const queue = [...sites];
@@ -270,10 +275,12 @@ try {
 } catch (e) {
   log("FATAL", e.message);
 } finally {
-  fs.writeFileSync(OUT, JSON.stringify(results, null, 1));
+  // Close the browser and delete its throwaway profile even when the results cannot be written, for example on a full disk.
+  try { fs.writeFileSync(OUT, JSON.stringify(results, null, 1)); } catch (e) { log("results not written:", e.message); }
   try { ws?.close(); } catch {}
   await sleep(1000);
   browser.kill();
   await sleep(1500);
+  fs.rmSync(PROFILE, {recursive: true, force: true, maxRetries: 5, retryDelay: 500});
   log("results:", OUT);
 }

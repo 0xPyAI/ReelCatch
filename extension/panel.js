@@ -6,7 +6,7 @@ import {youtubePlaylistId} from "./youtube-playlist.js";
 import {youtubeVideoId} from "./youtube.js";
 import { setupDialogs } from "./panel-options.js";
 import { createPreviews } from "./previews.js";
-import { mediaCatalog } from "./catalog.js";
+import { mediaCatalog, watchedCard } from "./catalog.js";
 import {explainEmpty} from "./diagnostics.js";
 import { createQualityPicker, renderQualitySelect } from "./quality.js";
 
@@ -66,6 +66,9 @@ function button(label, style, action) {
   });
   return node;
 }
+
+let showOthers = false;
+const othersToggle = button("", "text-button more-media", () => { showOthers = !showOthers; renderMedia(); });
 
 function empty(title, description) {
   const node = el("div", "empty");
@@ -239,13 +242,28 @@ function renderMedia() {
   if (settings.sort === "size") sorted.sort((a,b) => (b.bytes || 0) - (a.bytes || 0));
   if (settings.sort === "name") sorted.sort((a,b) => String(a.title || a.filename || a.url).localeCompare(String(b.title || b.filename || b.url)));
   if (settings.sort === "oldest") sorted.reverse();
+  // One card for the video that the person watches. The page's other media stay one click away.
+  // Selection shows every card, so that each one can be chosen.
+  const watched = watchedCard(list, pageState.scanFrames);
+  const fold = !!watched && sorted.length > 1 && !selecting;
+  const shown = fold ? [watched, ...(showOthers ? sorted.filter(item => item !== watched) : [])] : sorted;
   const container = $("media-list");
   container.querySelector(".empty")?.remove();
+  const shownIds = new Set(shown.map(item => item.id));
+  for (const [id, row] of mediaRows) if (!shownIds.has(id)) row.article.remove();
+  if (fold) {
+    othersToggle.textContent = showOthers ? "Hide the other media" : "More media on this page (" + (sorted.length - 1) + ")";
+    othersToggle.setAttribute("aria-expanded", String(showOthers));
+  } else othersToggle.remove();
   let next = container.firstElementChild;
-  for (const item of sorted) {
+  for (const item of shown) {
     const card = mediaCard(item);
     if (card !== next) container.insertBefore(card, next);
     next = card.nextElementSibling;
+    if (fold && item === watched) {
+      if (othersToggle !== next) container.insertBefore(othersToggle, next);
+      next = othersToggle.nextElementSibling;
+    }
   }
 }
 
@@ -460,7 +478,7 @@ async function updateTab() {
   tab = next;
   const supported = /^https?:\/\//.test(tab?.url || "");
   $("site").textContent = supported ? new URL(tab.url).hostname : "Current tab";
-  if (changed) { dialogs.invalidate(); playlist.close(); selecting = false; selected.clear(); pageState = {}; list = []; renderMedia(); }
+  if (changed) { dialogs.invalidate(); playlist.close(); selecting = false; showOthers = false; selected.clear(); pageState = {}; list = []; renderMedia(); }
   await refreshMedia();
   if (changed && supported) send("RESCAN_TAB").catch(() => {});
 }

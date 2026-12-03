@@ -87,6 +87,28 @@
     return site(url.hostname) === site(here.hostname) && url.href !== here.href ? url.href : '';
   }
 
+  // The player that a person watches: the largest video, preferring one that plays a long clip.
+  // A short clip that plays first, such as an advertisement, weighs less. Hover previews in tiles do not count.
+  function watchedPlayer() {
+    let best, bestScore = 0;
+    for (const player of allPlayers('video')) {
+      if (player.parentElement?.closest?.('a[href]') && tilePage(player)) continue;
+      // A player without a source shows nothing yet, even when a script asked it to play.
+      const address = player.currentSrc || player.getAttribute('src') || '';
+      if (!address && !player.srcObject) continue;
+      const box = player.getBoundingClientRect?.();
+      if (!box || box.width < 200 || box.height < 112) continue;
+      const started = player.currentTime > 0 || (player.paused === false && player.readyState >= 2);
+      const duration = Number.isFinite(player.duration) && player.duration > 0 ? player.duration : 0;
+      const score = box.width * box.height * (started ? 4 : 1) * (duration && duration < 45 ? 0.2 : 1);
+      if (score > bestScore) { bestScore = score; best = {player, box, started, duration, address}; }
+    }
+    if (!best) return null;
+    const {player, box, started, duration, address} = best;
+    return {src: mediaUrl(address)?.href || '', stream: !!player.srcObject || /^(?:blob|mediasource):/i.test(address),
+      area: Math.round(box.width * box.height), started, duration: Math.round(duration)};
+  }
+
   function add(changes, url, fields, rank, player = false) {
     if (!url) return;
     changes.observed?.add(url.href);
@@ -606,7 +628,8 @@
         started: players.some(p => p.paused === false || p.currentTime > 0),
         temporary: players.some(p => !!p.srcObject || /^(?:blob|mediasource):/.test(p.currentSrc || p.getAttribute('src') || '')),
         protected: players.some(p => !!p.mediaKeys),
-        fragments: sawFragments
+        fragments: sawFragments,
+        watching: watchedPlayer()
       };
       const factString = JSON.stringify(facts);
       const factsChanged = lastFacts !== factString;

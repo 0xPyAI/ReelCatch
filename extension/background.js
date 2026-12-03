@@ -11,7 +11,7 @@ import {youtubePlaylistEntries, youtubePlaylistId} from "./youtube-playlist.js";
 import {checkLink} from "./link-check.js";
 import {recordWatchTab} from "./watch-recording.js";
 import { mediaRequest, sessionFor } from "./media-request.js";
-import { availableQualities, downloadSource, mediaCatalog, signedResource, xMediaSource } from "./catalog.js";
+import { availableQualities, downloadSource, mediaCatalog, signedResource, watchedCard, xMediaSource } from "./catalog.js";
 import {publishedYoutubeMedia, youtubeVideoId} from "./youtube.js";
 import {publishedVimeoMedia, vimeoPlayerId} from "./vimeo.js";
 import {publishedPlayerSources} from "./published-players.js";
@@ -296,7 +296,8 @@ function record(id, items, source, pageCaptions, facts) {
     const frame = source.documentId || ("frame-" + (source.frameId || 0));
     if (facts) {
       state.scanFrames ||= {};
-      const next = scanFacts(facts);
+      // The frame key matches the frame of this document's media items.
+      const next = {...scanFacts(facts), frame};
       if (JSON.stringify(state.scanFrames[source.frameId || 0]) !== JSON.stringify(next) || state.scanUnavailable) {
         state.scanFrames[source.frameId || 0] = next;
         delete state.scanUnavailable;
@@ -1261,12 +1262,13 @@ api.storage.onChanged.addListener((changes, area) => {
 api.commands.onCommand.addListener(async (command, tab) => {
   if (command !== "save-first" || tab?.id == null) return;
   try {
-    const {items} = catalogFor(await readCatalog(tab.id));
-    let first = items.find(i => i.kind === "hls" || i.kind === "dash") || items[0];
-    if (first && await settleLookups(tab.id, [first])) {
-      const settled = catalogFor(await readCatalog(tab.id)).items;
-      first = settled.find(i => i.kind === "hls" || i.kind === "dash") || settled[0];
-    }
+    // The video that the person watches comes first, as in the panel.
+    const pick = state => {
+      const {items} = catalogFor(state);
+      return watchedCard(items, state.scanFrames) || items.find(i => i.kind === "hls" || i.kind === "dash") || items[0];
+    };
+    let first = pick(await readCatalog(tab.id));
+    if (first && await settleLookups(tab.id, [first])) first = pick(await readCatalog(tab.id));
     if (first) await addItems([await getItem(tab.id, first.id)], {}, tab);
     else await action.openPopup();
   } catch (error) { console.error(error); }

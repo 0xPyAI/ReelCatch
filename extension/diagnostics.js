@@ -1,6 +1,14 @@
 // Store observations per frame so removing a player or navigating clears its explanation.
 export function scanFacts(value = {}) {
-  return Object.fromEntries(["player", "started", "temporary", "protected", "fragments"].map(key => [key, value[key] === true]));
+  const facts = Object.fromEntries(["player", "started", "temporary", "protected", "fragments"].map(key => [key, value[key] === true]));
+  // The frame's largest player, which the panel uses to show the video that a person watches.
+  const seen = value.watching;
+  if (seen && typeof seen === "object") {
+    const number = n => Number.isFinite(n) && n > 0 ? Math.round(n) : 0;
+    facts.watching = {src:typeof seen.src === "string" && seen.src.length <= 8192 && /^https?:\/\//i.test(seen.src) ? seen.src : "",
+      stream:seen.stream === true, started:seen.started === true, area:number(seen.area), duration:number(seen.duration)};
+  }
+  return facts;
 }
 
 export function explainEmpty(state = {}) {

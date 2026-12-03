@@ -251,6 +251,30 @@ export function mediaCatalog(rawItems, pageUrl, documentId) {
   return {items, byId};
 }
 
+// The card of the video that a person watches, from the largest player that the page scan reported.
+// A player that reads a file directly names that file. A streaming player owns the playlists of its own frame.
+// It reads the master playlist before the quality playlists, and the catalog lists the newest card first.
+export function watchedCard(cards, scanFrames = {}) {
+  let watching, best = 0;
+  for (const facts of Object.values(scanFrames || {})) {
+    const seen = facts?.watching;
+    if (!seen?.area) continue;
+    const score = seen.area * (seen.started ? 4 : 1) * (seen.duration && seen.duration < 45 ? 0.2 : 1);
+    if (score > best) { best = score; watching = {...seen, frame:facts.frame}; }
+  }
+  if (!watching) return null;
+  if (watching.src) {
+    const src = watching.src;
+    return cards.find(card => card.url === src || card.renditions?.some(r => r.url === src) || card.declaredSources?.some(s => s.url === src)) || null;
+  }
+  if (!watching.stream || !watching.frame) return null;
+  const own = cards.filter(card => card.frame === watching.frame);
+  const streams = own.filter(card => card.kind === "hls" || card.kind === "dash");
+  if (streams.length) return streams.at(-1);
+  const files = own.filter(card => card.fetched);
+  return files.length === 1 ? files[0] : null;
+}
+
 const observed = "observed/";
 const nested = "manifest/";
 
