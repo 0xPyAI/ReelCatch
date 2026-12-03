@@ -192,8 +192,13 @@ export function mediaCatalog(rawItems, pageUrl, documentId) {
       audio:source?.audio || item.mediaType === "audio", bitrate:source?.bitrate || item.bitrate, ext:yt && (yt.ext || item.ext)});
   }
   const items = [], byId = new Map();
+  // A thumbnail grid names a hover preview for each tile. Those clips belong to the pages the tiles link to.
+  // They give way to this page's own media, and stay listed on a page that has nothing else.
+  const previewOnly = members => members.every(m => m.item.thumbnailPreview);
+  const ownMedia = [...groups.values()].some(members => !previewOnly(members) && (!watchPlayer || members.some(m => m.item === watchPlayer)));
   for (const [id, members] of groups) {
     if (watchPlayer && !members.some(m => m.item === watchPlayer)) continue;
+    if (ownMedia && previewOnly(members)) continue;
     let card = members.find(m => (m.item.id || m.item.url) === id)?.item || members[0].item;
     if (card.declaredSources?.length) {
       const hasMaster = card.pornhubId ? card.hasMaster : card.kind !== "file";

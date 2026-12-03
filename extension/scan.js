@@ -74,6 +74,19 @@
     return matches.size === 1 ? matches.values().next().value : '';
   }
 
+  // A thumbnail tile links to another page of the same site. A clip that an element in the tile names
+  // is that page's hover preview, not media of this page.
+  let inspecting = null, tileLink;
+  const hoverChanges = new Map();
+  function tilePage(element) {
+    const link = element.parentElement?.closest?.('a[href]');
+    if (!link) return '';
+    const url = mediaUrl(link.getAttribute('href')), here = mediaUrl(location.href);
+    if (!url || !here || mediaHint(url, link.getAttribute('type'))) return '';
+    const site = host => host.toLowerCase().replace(/^www\./, '');
+    return site(url.hostname) === site(here.hostname) && url.href !== here.href ? url.href : '';
+  }
+
   function add(changes, url, fields, rank, player = false) {
     if (!url) return;
     changes.observed?.add(url.href);
@@ -84,6 +97,11 @@
     // Only a URL that the page's script fetched, and no element or declaration named, stays marked as fetched.
     if (fields.fetched && !previous) item.fetched = true;
     else if (!fields.fetched) delete item.fetched;
+    // Only page elements tell a hover preview. One element outside a tile makes the address media of this page.
+    if (inspecting && tileLink === undefined) tileLink = tilePage(inspecting);
+    const ownPage = Boolean(previous?.ownPage || (inspecting && !tileLink));
+    if (inspecting && tileLink && !ownPage) item.thumbnailPreview = true;
+    else if (ownPage && item.thumbnailPreview) item.thumbnailPreview = false;
     let titleRank = previous?.titleRank || 0;
     if (fields.title && rank >= titleRank) {
       item.title = fields.title.trim().slice(0, 240);
@@ -101,9 +119,9 @@
     if (fields.alternatives && JSON.stringify(fields.alternatives) !== JSON.stringify(item.alternatives || [])) item.alternatives = fields.alternatives;
     // Keep the most informative metadata across repeated events and source tags.
     player = player || Boolean(previous?.player);
-    if (previous && player === previous.player && titleRank === previous.titleRank && Object.keys(item).length === Object.keys(previous.item).length &&
-        Object.keys(item).every(key => item[key] === previous.item[key])) return;
-    const entry = { item, titleRank, player };
+    if (previous && player === previous.player && titleRank === previous.titleRank && ownPage === Boolean(previous.ownPage) &&
+        Object.keys(item).length === Object.keys(previous.item).length && Object.keys(item).every(key => item[key] === previous.item[key])) return;
+    const entry = { item, titleRank, player, ownPage };
     seen.delete(url.href);
     seen.set(url.href, entry);
     if (seen.size > 512) seen.delete(seen.keys().next().value);
@@ -420,6 +438,13 @@
   }
 
   function inspect(element, changes, budget) {
+    inspecting = element;
+    tileLink = undefined;
+    try { inspectElement(element, changes, budget); }
+    finally { inspecting = null; }
+  }
+
+  function inspectElement(element, changes, budget) {
     const playerRoot = element.id && element.matches(libraryPlayer) ? element :
       ['video','audio','source'].includes(element.localName) && element.closest?.(libraryPlayer);
     if (playerRoot?.id) {
@@ -522,7 +547,8 @@
     clearTimeout(timer);
     timer = undefined;
     checkPage();
-    const changes = new Map();
+    const changes = new Map(hoverChanges);
+    hoverChanges.clear();
     const budget = {characters: 1024 * 1024, nodes: 5000};
     for (const {url, mime, fetched} of timedMedia.values()) add(changes, url, {mime, fetched}, 0);
     timedMedia.clear();
@@ -715,6 +741,12 @@
     const events = ['loadstart','loadedmetadata','durationchange','resize','emptied','play','encrypted','playing'];
     const onMedia = ({target, type}) => {
       if (target.localName !== 'video' && target.localName !== 'audio') return;
+      // A tile can remove its hover clip before the next scan. Read the clip when it starts to load.
+      if (type === 'loadstart' && target.parentElement?.closest?.('a[href]')) {
+        const early = new Map();
+        inspect(target, early, {characters: 65536, nodes: 64});
+        for (const [url, entry] of early) hoverChanges.set(url, entry);
+      }
       if (instagram) { instagramDirty = true; if (type === 'play') instagramLookup = true; }
       if (pornhub && (type === 'loadedmetadata' || type === 'play')) pornhubDirty = true;
       if (vimeo && (type === 'loadedmetadata' || type === 'play')) vimeoDirty = true;

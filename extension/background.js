@@ -248,6 +248,9 @@ function addCandidate(state, data, frame) {
     youtubeId:data.youtubeId, youtubeFrameId:data.youtubeFrameId, bitrate:data.bitrate, language:data.language
   };
   if (data.hasAudio === true && !item.hasAudio) { item.hasAudio = true; dirty = true; }
+  // The page scan tells whether an address is the hover preview of another page's video. A network sighting does not change it.
+  if (data.thumbnailPreview === true && !item.thumbnailPreview) { item.thumbnailPreview = true; dirty = true; }
+  else if (data.thumbnailPreview === false && item.thumbnailPreview) { delete item.thumbnailPreview; dirty = true; }
   for (const [key, val] of Object.entries(properties)) {
     const value = typeof val === "string" ? val.trim().slice(0, 240) : val;
     if ((typeof value === "string" && value || typeof value === "number" && Number.isFinite(value) && value > 0)
@@ -1202,8 +1205,9 @@ api.runtime.onMessage.addListener((message, sender, respond) => {
     if (sender.frameId === 0) prepareYoutube(sender.tab);
   } else if (message.type === "DISCOVER" && sender.tab && Array.isArray(message.items) && (mediaUrl(sender.url) ||
       (sender.frameId > 0 && embeddedDocument.test(sender.url) && mediaUrl(sender.tab.url)))) {
-    const items = message.items.filter(item => item && typeof item === "object").map(({url, mime, title, width, height, duration, hasAudio, captions, poster, alternatives, playingType, fetched}) =>
-      ({url, mime, title, width, height, duration, hasAudio, captions, poster, alternatives, playingType, ...(fetched === true ? {fetched:true} : {})}));
+    const items = message.items.filter(item => item && typeof item === "object").map(({url, mime, title, width, height, duration, hasAudio, captions, poster, alternatives, playingType, fetched, thumbnailPreview}) =>
+      ({url, mime, title, width, height, duration, hasAudio, captions, poster, alternatives, playingType, ...(fetched === true ? {fetched:true} : {}),
+        ...(typeof thumbnailPreview === "boolean" ? {thumbnailPreview} : {})}));
     work = discover(sender, items, message.pageCaptions, message.facts);
   } else if (sender.url === workerUrl && message.type === "PLAYER_TRANSFER") {
     work = runPlayerCommand(message.command);
